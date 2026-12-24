@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jeep TJ preview</title>
+<meta name="claude:search" content="Drivable three.js preview of the Jeep TJ v2 model from Autodesk Fusion. Real geometry, link suspension physics, opening doors, hood and rear gate, X-ray, exploded view and part names with sizes. New Fusion exports can be swapped in from the model panel.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira:wdth,wght@75..125,400..700&display=swap">
+<link rel="stylesheet" href="css/app.css">
+<script type="importmap">
+{ "imports": {
+  "three": "./lib/three/three.module.min.js",
+  "three/addons/": "./lib/three/addons/"
+} }
+</script>
+</head>
+<body>
+<main id="app" data-mode="drive">
+  <canvas id="view" aria-label="The Jeep on a trail. Drag to look around, tap a door or the hood to open it."></canvas>
+
+  <header id="title">
+    <h1>Jeep TJ</h1>
+    <button id="model" type="button" aria-haspopup="dialog"><span id="version">Fusion model</span></button>
+  </header>
+
+  <fieldset id="mode">
+    <legend class="sr">Mode</legend>
+    <label><input type="radio" name="mode" value="drive" checked><span>Drive</span></label>
+    <label><input type="radio" name="mode" value="inspect"><span>Inspect</span></label>
+  </fieldset>
+
+  <div id="parts" class="keys" role="group" aria-label="Jeep">
+    <button type="button" data-toggle="hood" aria-pressed="false">Hood</button>
+    <button type="button" data-toggle="doors" aria-pressed="false">Doors</button>
+    <button type="button" data-toggle="gate" aria-pressed="false">Rear gate</button>
+    <button type="button" data-toggle="top" aria-pressed="false">Hardtop off</button>
+    <button type="button" data-toggle="xray" title="Shortcut: X" aria-pressed="false">X-ray</button>
+    <button type="button" data-toggle="lights" title="Shortcut: L" aria-pressed="false">Lights</button>
+    <button type="button" data-toggle="night" aria-pressed="false">Night</button>
+  </div>
+
+  <div id="driving" class="keys" role="group" aria-label="Driving">
+    <button type="button" id="lap" class="main" title="Shortcut: T" aria-pressed="false">Take a lap</button>
+    <button type="button" id="drop" title="Shortcut: F">Drop test</button>
+    <button type="button" data-toggle="low" aria-pressed="true">4-Lo</button>
+    <button type="button" data-toggle="lockers" aria-pressed="false">Lockers</button>
+    <button type="button" id="camera" title="Shortcut: C">Camera: <b>Chase</b></button>
+    <label class="pick"><span class="sr">Go to</span>
+      <select id="goto">
+        <option value="">Go to…</option>
+        <option value="start">Starting boulder</option>
+        <option value="rocks">Rock garden</option>
+        <option value="logs">Logs</option>
+        <option value="humps">Offset humps</option>
+        <option value="hill">Hill climb</option>
+        <option value="ramp">Flex ramp</option>
+        <option value="yard">Gravel yard</option>
+      </select>
+    </label>
+    <button type="button" id="reset" title="Shortcut: R">Reset</button>
+  </div>
+
+  <section id="gauges" aria-label="Gauges">
+    <div class="speed"><b data-g="speed">0</b><span>km/h</span></div>
+    <div><i class="shape rear"><i data-g="rollShape"></i></i><p><b data-g="roll">0°</b> <span>Roll</span></p></div>
+    <div><i class="shape side"><i data-g="pitchShape"></i></i><p><b data-g="pitch">0°</b> <span>Pitch</span></p></div>
+    <div class="flexes">
+      <div><i class="axle"><i data-g="frontAxle"></i></i><p><b data-g="frontFlex">0°</b> <span>Front</span></p></div>
+      <div><i class="axle"><i data-g="rearAxle"></i></i><p><b data-g="rearFlex">0°</b> <span>Rear</span></p></div>
+    </div>
+  </section>
+
+  <section id="inspect" aria-label="Inspect">
+    <p id="ask">Tap any part for its name and size.</p>
+    <div id="part" hidden>
+      <h2 id="partName"></h2>
+      <p id="partSize"></p>
+      <p id="partPath"></p>
+      <div class="row"><button type="button" id="zoomTo">Zoom to part</button><button type="button" id="hide">Hide part</button></div>
+    </div>
+    <button type="button" id="showAll" hidden>Show hidden parts</button>
+    <label class="slide"><span>Explode</span><input id="explode" type="range" min="0" max="100" value="0"></label>
+    <label class="slide"><span>Flex</span><input id="flex" type="range" min="-100" max="100" value="0"></label>
+    <label class="slide"><span>Steer</span><input id="turn" type="range" min="-100" max="100" value="0"></label>
+    <p id="angles"></p>
+  </section>
+
+  <div id="steer" role="slider" aria-label="Steering" aria-valuemin="-1" aria-valuemax="1" aria-valuenow="0"><i></i></div>
+  <div id="pedals">
+    <button type="button" id="brake">Brake</button>
+    <button type="button" id="gas">Gas</button>
+  </div>
+
+  <p id="hint">Drive with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or the arrow keys. Drag to look around, and click a door or the hood to open it.</p>
+  <p id="toast" role="status"></p>
+
+  <dialog id="panel" aria-labelledby="panelTitle">
+    <div class="sheet">
+      <div class="top"><h2 id="panelTitle">Fusion model</h2><button type="button" id="close">Close</button></div>
+      <p id="about"></p>
+      <dl id="counts"></dl>
+      <h3>Version shown</h3>
+      <div id="versions" role="radiogroup" aria-label="Version shown"></div>
+      <h3>Moving parts found by name</h3>
+      <p id="found"></p>
+      <div id="missingRow" hidden><h3>Not found in this version</h3><p id="missing"></p></div>
+      <h3>Show a newer export</h3>
+      <p>After a Fusion change, open the <code>jeep.glb</code> that the export script makes to see it here. You can also drop the file anywhere on this page.</p>
+      <label class="file"><input id="file" type="file" accept=".glb,.gz,.bin,model/gltf-binary"><span>Open a jeep.glb</span></label>
+    </div>
+  </dialog>
+
+  <div id="loading">
+    <strong>Jeep TJ</strong>
+    <div class="track"><div id="bar"></div></div>
+    <p id="loadText" role="status">Loading the preview</p>
+    <div class="row"><button type="button" id="retry" hidden>Try again</button><button type="button" id="openLocal" hidden>Open a jeep.glb</button></div>
+  </div>
+</main>
+<script>
+{
+  // Lives here so it works even when the app's own files cannot be downloaded.
+  const get = (id) => document.getElementById(id);
+  get('retry').addEventListener('click', () => location.reload());
+  addEventListener('error', (e) => {
+    if (e.target !== get('start')) return;
+    get('loading').classList.add('failed');
+    get('loadText').textContent = 'Part of the preview could not be downloaded.';
+    get('retry').hidden = false;
+  }, true);
+}
+</script>
+<script type="module" id="start" src="js/app.js"></script>
+</body>
+</html>

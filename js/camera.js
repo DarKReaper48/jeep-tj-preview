@@ -1,0 +1,175 @@
+// The camera: a few views that ride along with the Jeep, each of which can be dragged around.
+import * as THREE from 'three';
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const wrap = (a) => a - Math.PI * 2 * Math.round(a / (Math.PI * 2));
+const UP = new THREE.Vector3(0, 1, 0);
+const FORWARD = new THREE.Quaternion().setFromAxisAngle(UP, Math.PI / 2); // camera -Z onto model -X
+
+// yaw 0 looks the way the Jeep is going; `at` is the point looked at, in the model frame.
+export const VIEWS = {
+  chase: { label: 'Chase', at: [1.35, 0.95, 0], yaw: 0, pitch: 0.24, distance: 7.4, fov: 42, follow: true },
+  front: { label: 'Front', at: [1.1, 0.85, 0], yaw: -2.62, pitch: 0.1, distance: 6.4, fov: 42 },
+  axle: { label: 'Axle', at: [0.15, 0.5, 0], yaw: -2.85, pitch: 0.02, distance: 2.7, fov: 48 },
+  driver: { label: 'Driver', fov: 66 },
+  orbit: { label: 'Orbit', at: [1.3, 0.95, 0], yaw: -2.5, pitch: 0.16, distance: 6.6, fov: 38 },
+};
+
+export class CameraRig {
+  constructor(aspect, terrain) {
+    this.camera = new THREE.PerspectiveCamera(42, aspect, 0.06, 420);
+    this.terrain = terrain;
+    this.view = 'chase';
+    this.look = { yaw: 0, pitch: 0, zoom: 1 };
+    this.shift = new THREE.Vector3(); // panned or zoomed-to point, model frame
+    this.shiftGoal = new THREE.Vector3();
+    this.heading = 0;
+    this.quiet = 0; // seconds since the last drag
+    this.blend = 0;
+    this.from = { offset: new THREE.Vector3(), turn: new THREE.Quaternion(), fov: 42 };
+    this.goal = { position: new THREE.Vector3(), turn: new THREE.Quaternion(), fov: 42 };
+    this.anchor = new THREE.Vector3();
+    this.inset = { top: 0, bottom: 0, right: 0 };
+    this.spread = 0; // 0..1, steps back to fit the exploded view
+    this.still = false; // skip the glide between views
+  }
+
+  set(view, look = {}) {
+    if (view !== this.view) this.glide();
+    this.view = view;
+    this.look = { yaw: 0, pitch: 0, zoom: 1, ...look };
+    this.shiftGoal.set(0, 0, 0);
+  }
+
+  /** Move smoothly from wherever the camera is now to wherever it should be next. */
+  glide() {
+    if (this.still) return;
+    this.from.offset.copy(this.camera.position).sub(this.goal.position);
+    this.from.turn.copy(this.camera.quaternion);
+    this.from.fov = this.camera.fov;
+    this.blend = 1;
+  }
+
+  drag(dx, dy, height) {
+    const k = this.view === 'driver' ? 1.5 : 3.4;
+    this.look.yaw -= (dx / height) * k;
+    this.look.pitch += (dy / height) * k * 0.7;
+    this.quiet = 0;
+    if (this.view === 'driver') {
+      this.look.yaw = clamp(this.look.yaw, -2.4, 2.4);
+      this.look.pitch = clamp(this.look.pitch, -0.9, 1);
+    } else {
+      const base = VIEWS[this.view].pitch;
+      this.look.pitch = clamp(this.look.pitch, -0.5 - base, 1.5 - base);
+    }
+  }
+
+  zoom(factor) {
+    const [lo, hi] = this.view === 'orbit' ? [0.12, 2.6] : [0.35, 2.6];
+    this.look.zoom = clamp(this.look.zoom * factor, lo, hi);
+    this.quiet = 0;
+  }
+
+  /** Slide sideways and up, in pixels. Only used while inspecting. */
+  pan(dx, dy, height) {
+    const d = this.distance * 2 * Math.tan((this.camera.fov * Math.PI) / 360) / height;
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
+    const move = right.multiplyScalar(-dx * d).addScaledVector(up, dy * d);
+    move.applyAxisAngle(UP, -this.heading);
+    this.shiftGoal.add(move).clampLength(0, 3.4);
+    this.quiet = 0;
+  }
+
+  /** Look closely at a point given in the model frame. */
+  closeUp(point, size) {
+    this.glide();
+    this.shiftGoal.set(point.x - VIEWS.orbit.at[0], point.y - VIEWS.orbit.at[1], point.z - VIEWS.orbit.at[2]).clampLength(0, 3.4);
+    this.shift.copy(this.shiftGoal);
+    this.look.zoom = clamp((size * 2.6 + 0.35) / VIEWS.orbit.distance, 0.12, 1.2);
+  }
+
+  get distance() {
+    return (VIEWS[this.view].distance ?? 1) * this.look.zoom * this.fit * (1 + 0.85 * this.spread);
+  }
+
+  resize(width, height) {
+    this.width = width;
+    this.height = height;
+    const aspect = (this.camera.aspect = width / height);
+    // Tall screens step back and widen so the whole Jeep still fits.
+    this.fit = aspect < 1.25 ? 1 + (1.25 - aspect) * 0.62 : 1;
+    this.widen = aspect < 1 ? 1 + (1 - aspect) * 0.42 : 1;
+  }
+
+  /**
+   * jeep: model-to-world matrix; eye: the driver's eye in the model frame;
+   * moving: true while the Jeep is being driven.
+   */
+  update(dt, jeep, eye, moving) {
+    const v = VIEWS[this.view], cam = this.camera, e = jeep.elements;
+    const fx = -e[0], fz = -e[2];
+    if (Math.hypot(fx, fz) > 0.35) {
+      const now = Math.atan2(fz, -fx);
+      this.heading = this.started ? this.heading + wrap(now - this.heading) * (1 - Math.exp(-dt * 4.5)) : now;
+    }
+    this.quiet += dt;
+    this.shift.lerp(this.shiftGoal, 1 - Math.exp(-dt * 9));
+    // Swing back behind the Jeep once it is moving and nobody is dragging.
+    if (v.follow && moving && this.quiet > 1.6) {
+      const k = 1 - Math.exp(-dt * 1.5);
+      this.look.yaw -= wrap(this.look.yaw) * k;
+      this.look.pitch -= this.look.pitch * k;
+    }
+    const goal = this.goal;
+    goal.fov = Math.min(84, v.fov * this.widen);
+    if (this.view === 'driver') {
+      goal.position.copy(eye).applyMatrix4(jeep);
+      const body = new THREE.Quaternion().setFromRotationMatrix(jeep);
+      const turn = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.13 + this.look.pitch, -this.look.yaw, 0, 'YXZ'));
+      goal.turn.copy(body).multiply(FORWARD).multiply(turn);
+    } else {
+      const at = new THREE.Vector3(...v.at).applyMatrix4(jeep);
+      at.add(this.shift.clone().applyAxisAngle(UP, this.heading));
+      at.y += 0.35 * this.spread;
+      // Ride over bumps a little more smoothly than the Jeep does.
+      if (!this.started) this.anchor.copy(at);
+      this.anchor.x = at.x;
+      this.anchor.z = at.z;
+      this.anchor.y += (at.y - this.anchor.y) * (1 - Math.exp(-dt * 14));
+      if (Math.abs(this.anchor.y - at.y) > 0.6) this.anchor.y = at.y + Math.sign(this.anchor.y - at.y) * 0.6;
+      const yaw = this.heading + v.yaw + this.look.yaw, pitch = v.pitch + this.look.pitch, d = this.distance;
+      const back = new THREE.Vector3(Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.sin(yaw) * Math.cos(pitch));
+      goal.position.copy(this.anchor).addScaledVector(back, d);
+      // Stay above the ground.
+      const floor = this.terrain.heightAt(goal.position.x, goal.position.z) + 0.22;
+      if (floor > -20) goal.position.y = Math.max(goal.position.y, floor);
+      goal.turn.setFromRotationMatrix(new THREE.Matrix4().lookAt(goal.position, this.anchor, UP));
+    }
+    this.blend = this.started ? Math.max(0, this.blend - dt / 0.75) : 0;
+    const k = this.blend * this.blend * (3 - 2 * this.blend);
+    cam.position.copy(goal.position).addScaledVector(this.from.offset, k);
+    cam.quaternion.copy(goal.turn).slerp(this.from.turn, k);
+    cam.fov = goal.fov + (this.from.fov - goal.fov) * k;
+    // Centre the picture in the space the controls leave free.
+    const lift = (this.inset.bottom - this.inset.top) / 2, aside = this.inset.right / 2;
+    if (this.view === 'driver') cam.clearViewOffset();
+    else cam.setViewOffset(this.width, this.height, aside, lift, this.width, this.height);
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+    this.started = true;
+  }
+
+  /** Metres covered by one screen pixel at the Jeep. */
+  pixelSize(scale) {
+    const d = this.camera.position.distanceTo(this.anchor);
+    return this.view === 'driver' ? 0.0005 : (Math.max(0.3, d - 1.6) * 2 * Math.tan((this.camera.fov * Math.PI) / 360)) / (this.height * scale);
+  }
+
+  /** Ray through a point on the page. */
+  ray(x, y) {
+    const c = new THREE.Raycaster();
+    c.setFromCamera(new THREE.Vector2((x / this.width) * 2 - 1, 1 - (y / this.height) * 2), this.camera);
+    return c.ray;
+  }
+}
