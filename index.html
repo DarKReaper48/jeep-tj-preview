@@ -19,12 +19,18 @@
 </head>
 <body>
 <main id="app" data-mode="drive">
-  <canvas id="view" aria-label="The Jeep on a trail. Drag to look around, tap a door or the hood to open it."></canvas>
+  <canvas id="view" aria-label="The Jeep on a dusty hilltop trail. Drag to look around, tap a door or the hood to open it."></canvas>
 
   <header id="title">
     <h1>Jeep TJ</h1>
     <button id="model" type="button" aria-haspopup="dialog"><span id="version">Fusion model</span></button>
   </header>
+
+  <div id="clock" role="group" aria-label="Time of day">
+    <button type="button" id="play" aria-pressed="false" aria-label="Play the day"><i></i></button>
+    <input id="hour" type="range" min="5" max="22" step="0.05" value="16.55" aria-label="Time of day">
+    <span id="time"></span>
+  </div>
 
   <fieldset id="mode">
     <legend class="sr">Mode</legend>

@@ -1,12 +1,15 @@
 // Ties it together: the world, the Jeep that came out of Fusion, the controls and the page.
 import * as THREE from 'three';
+import { loadDrum, loadGround, loadPlants, loadRocks } from './assets.js';
 import { CameraRig, VIEWS } from './camera.js';
 import { VEHICLE } from './config.js';
 import { Controls, gestures } from './controls.js';
+import { Daylight, HOURS, clock, isDim, isNight } from './daylight.js';
 import { TrailDriver } from './driver.js';
 import { Gauges } from './gauges.js';
 import { Jeep } from './jeep.js';
 import { fetchModel, listModels, unpack } from './library.js';
+import { JeepShade, Outdoors } from './light.js';
 import { Props, jeepShapes } from './props.js';
 import { Scenery } from './scenery.js';
 import { VehicleSim } from './sim.js';
@@ -26,6 +29,7 @@ const TOGGLES = ['hood', 'doors', 'gate', 'top', 'xray', 'lights', 'night', 'low
 
 /** Camera angle for the opening shot, from ahead of the driver's side. */
 const HERO = -2.62;
+const DAY_RATE = 0.28; // hours a second while the day plays
 
 class App {
   constructor(saved) {
@@ -38,29 +42,50 @@ class App {
     this.tick = 0;
     this.sinceTouch = 0;
     this.touched = Boolean(saved.on);
+    this.hour = this.hourGoal = saved.hour ?? (saved.on?.night ? HOURS.night : HOURS.start);
+    this.day = saved.day ?? HOURS.start; // where the Night button goes back to
   }
 
   async open() {
-    this._world();
+    this._renderer();
     this._page();
-    this._resize();
+    this.world = this._world();
+    this.world.catch(() => {}); // reported by whoever waits for it
     this.models = await listModels();
     const entry = this.models.find((m) => m.version === this.saved.version) ?? this.models[0];
     if (!entry) throw new Error('No exported model was found.');
     await this.load(entry);
-    this._begin();
+    await this._begin();
   }
 
   /** The first model is in: put things back as they were and start drawing. */
-  _begin() {
+  async _begin() {
     if (this.running) return;
     this.running = true;
-    for (const t of TOGGLES) this.set(t, this.on[t], true);
+    for (const t of TOGGLES) if (t !== 'night') this.set(t, this.on[t], true);
     if (this.saved.at) this.sim.place(...this.saved.at, 0.02);
     if (VIEWS[this.saved.view]) this.view(this.saved.view);
     if (this.saved.view === undefined) this.rig.look.yaw = HERO;
     if (this.saved.mode === 'inspect') this.setMode('inspect');
     hot?.snapshot?.(() => this.snapshot());
+    this.progress('Setting the scene, working out the shadows', 0.98);
+    await this.daylight.ready();
+    this.setHour(this.hour);
+    this._clock(0);
+    this.outdoors.uniforms.uDust.value = 0.4;
+    // Shade the Jeep's corners and build every shader behind the loading screen, without freezing the page.
+    while (!this.shade.ready && !this.lost) {
+      this.shade.update(true);
+      await new Promise((next) => setTimeout(next));
+    }
+    if (!this.lost) this.progress('Setting the scene, getting the graphics card ready', 1);
+    this.rig.update(0, this.jeep.object.matrix, this.jeep.eye, false);
+    // If this takes too long, start anyway: the rest is built as it comes into view.
+    if (!this.lost) await Promise.race([this.renderer.compileAsync(this.scene, this.rig.camera).catch(() => {}), new Promise((next) => setTimeout(next, 20000))]);
+    if (this.lost) {
+      this.running = false;
+      throw new Error(`The graphics driver reset at "${$('loadText').textContent}". Wait two minutes, then try again.`);
+    }
     $('loading').classList.add('done');
     setTimeout(() => $('loading').remove(), 500);
     this.last = performance.now();
@@ -69,52 +94,132 @@ class App {
 
   snapshot() {
     const h = Math.atan2(-this.sim.R[6], this.sim.R[0]);
-    return { on: this.on, mode: this.mode, view: this.mode === 'inspect' ? this.drivingView : this.rig.view, version: this.entry?.version, at: [this.sim.pos[0], this.sim.pos[2], h] };
+    return { on: this.on, hour: this.hourGoal, day: this.day, mode: this.mode, view: this.mode === 'inspect' ? this.drivingView : this.rig.view, version: this.entry?.version, at: [this.sim.pos[0], this.sim.pos[2], h] };
   }
 
   // ---------------------------------------------------------------- world
 
-  _world() {
+  _renderer() {
     const canvas = $('view');
     let renderer;
     try {
       renderer = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     } catch {
-      throw new Error('This browser has 3D graphics (WebGL) turned off, so the preview cannot start here.');
+      throw new Error('3D graphics (WebGL) is turned off here. If the graphics driver has just reset, wait two minutes and try again.');
     }
-    renderer.toneMapping = THREE.NeutralToneMapping;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = phone ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap; // its filter is replaced in light.js
     renderer.shadowMap.autoUpdate = false;
     this.scale = Math.min(devicePixelRatio, phone ? 1.6 : 2);
     this.scene = new THREE.Scene();
-    this.scene.environmentIntensity = 0.9;
-    this.terrain = new Terrain();
-    this.props = new Props(this.terrain);
-    this.scenery = new Scenery(this.terrain, this.props, { lite: phone });
-    this.scene.add(this.scenery.object);
-    this.driver = new TrailDriver(this.terrain);
-    this.rig = new CameraRig(1, this.terrain);
-    this.rig.still = calm.matches;
-    this._light(false);
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
-      this.say('The graphics card reset. Reload the page to carry on.', 0);
+      this.lost = true;
+      if (!$('loading')) this.say('The graphics card reset. Reload the page to carry on.', 0);
     });
   }
 
-  _light(night) {
-    this.scenery.setNight(night, this.renderer);
-    this.scene.environment = this.scenery.environment(this.renderer);
+  /** Fetch the photographs and scans, then lay out the hilltop and its light. */
+  async _world() {
+    const { renderer, scene } = this, lite = phone;
+    this.share = { model: 0, scene: 0 };
+    let done = 0;
+    const count = (promise) => promise.then((v) => {
+      this.share.scene += 1 / 5;
+      done++;
+      if (this.waiting) this.progress(`Setting the scene, ${done} of 5 parts loaded`, 0.65 + 0.06 * done);
+      return v;
+    });
+    const [daylight, ground, rocks, plants, drum] = await Promise.all([Daylight.load(renderer, { lite }), loadGround({ lite }), loadRocks({ lite }), loadPlants({ lite }), loadDrum()].map(count));
+    this.terrain = new Terrain(rocks.shapes);
+    this.props = new Props(this.terrain);
+    this.daylight = daylight;
+    daylight.set(this.hour);
+    this.outdoors = new Outdoors(renderer, daylight, { lite });
+    this.scenery = new Scenery(this.terrain, this.props, this.outdoors, { ground, rocks, plants, drum }, { lite });
+    this.outdoors.bakeSky();
+    scene.add(daylight.object, this.outdoors.object, this.scenery.object);
+    this.driver = new TrailDriver(this.terrain);
+    this.rig = new CameraRig(1, this.terrain);
+    this.rig.still = calm.matches;
+    this._resize();
+  }
+
+  // ---------------------------------------------------------------- time of day
+
+  /** Move the clock. The sun, sky, shadows and reflections follow in the next frames. */
+  setHour(hour) {
+    this.hour = hour;
+    const { daylight } = this;
+    daylight.set(hour);
+    this.stale = { shadows: true, mirror: true };
+    $('hour').value = hour;
+    $('hour').setAttribute('aria-valuetext', clock(hour));
+    $('time').textContent = clock(hour);
+    const night = isNight(this.hourGoal);
+    if (night !== this.on.night) {
+      this.on.night = night;
+      this.button('night').setAttribute('aria-pressed', night);
+      this._theme();
+    }
+    // Lamps come on at dusk and go off at dawn. The Lights button still works in between.
+    const dusk = isDim(hour);
+    if (this.dusk !== undefined && dusk !== this.dusk && dusk !== this.on.lights) this.set('lights', dusk, true);
+    this.dusk = dusk;
+    this.lampsWere = null;
+  }
+
+  /** Glide to another hour, taking about two seconds however far it is. */
+  goToHour(hour) {
+    this.playing = false;
+    this._playButton();
+    this.hourGoal = hour;
+    this.hourRate = Math.abs(hour - this.hour) / 2.2;
+    if (calm.matches && this.running) this.setHour(hour);
+  }
+
+  _playButton() {
+    $('play').setAttribute('aria-pressed', this.playing);
+    $('play').title = this.playing ? 'Stop the clock' : 'Play the day';
+  }
+
+  _clock(dt) {
+    if (this.playing) {
+      let h = this.hour + dt * DAY_RATE;
+      if (h > HOURS.to) h = HOURS.from;
+      this.hourGoal = h;
+      this.setHour(h);
+    } else if (this.hour !== this.hourGoal) {
+      const d = this.hourGoal - this.hour, step = dt * this.hourRate;
+      this.setHour(Math.abs(d) <= step ? this.hourGoal : this.hour + Math.sign(d) * step);
+    }
+    const { stale } = this, moving = this.playing || this.hour !== this.hourGoal;
+    if (!stale) return;
+    // While time runs, phones redraw the hilltop's shadows less often. Reflections lag a little everywhere.
+    if (stale.shadows && (!moving || !phone || this.tick % 4 === 0)) stale.shadows = !(this.outdoors.follow() || !moving);
+    if (stale.mirror && (!moving || this.last - (this.mirrored ?? 0) > (phone ? 500 : 180))) {
+      this.scene.environment = this.daylight.reflect();
+      this.mirrored = this.last;
+      stale.mirror = false;
+    }
+    if (!stale.shadows && !stale.mirror) this.stale = null;
   }
 
   // ---------------------------------------------------------------- model
 
   async load(entry) {
-    const mb = (n) => (n / 1e6).toFixed(1);
+    const mb = (n) => (n / 1e6).toFixed(1), share = (this.share ??= { model: 0, scene: 0 });
     this.progress(`Loading version ${entry.version} from Fusion`, 0);
-    const buffer = await fetchModel(entry, (got, total) => this.progress(`Loading version ${entry.version} from Fusion, ${mb(got)} of ${mb(total)} MB`, got / total));
-    this.progress('Putting the Jeep together', 1);
+    const buffer = await fetchModel(entry, (got, total) => {
+      share.model = got / total;
+      this.progress(`Loading version ${entry.version} from Fusion, ${mb(got)} of ${mb(total)} MB`, 0.65 * share.model + 0.3 * share.scene);
+    });
+    this.waiting = true;
+    this.progress('Setting the scene, waiting for the photos', 0.65 + 0.3 * share.scene);
+    await this.world;
+    this.waiting = false;
+    this.progress('Putting the Jeep together', 0.98);
     await this.use(buffer);
     this.entry = entry;
     this._describe();
@@ -122,7 +227,8 @@ class App {
 
   /** Swap in a model. Everything that moves is worked out again from the new file. */
   async use(buffer) {
-    const jeep = await Jeep.load(buffer, { lite: phone });
+    await this.world;
+    const jeep = await Jeep.load(buffer, this.outdoors, { lite: phone });
     const old = this.jeep, was = this.sim;
     this.select(null);
     this.jeep = jeep;
@@ -145,6 +251,8 @@ class App {
         this.stand.update(0, true);
       }
     }
+    this.shade?.dispose();
+    this.shade = new JeepShade(this.outdoors, jeep);
     for (const [button, ids] of [['hood', ['hood']], ['doors', ['doorL', 'doorR']], ['gate', ['carrier', 'tailgate', 'liftgate']], ['top', ['hardtop']]]) {
       this.button(button).hidden = !ids.some((id) => jeep.has(id));
     }
@@ -157,7 +265,7 @@ class App {
       await this.use(await unpack(await file.arrayBuffer()));
       this.entry = null;
       this._describe(file.name);
-      if (!this.running) this._begin();
+      await this._begin();
       this.say(`Showing version ${this.jeep.info.version} from your file.`);
     } catch (error) {
       console.error(error);
@@ -214,6 +322,21 @@ class App {
   _page() {
     this.gauges = new Gauges($('gauges'));
     for (const t of TOGGLES) this.button(t).addEventListener('click', () => this.set(t, !this.on[t]));
+    $('hour').min = HOURS.from;
+    $('hour').max = HOURS.to;
+    $('hour').addEventListener('input', (e) => {
+      this.goToHour(Number(e.target.value));
+      this.hourRate = 12; // close behind the thumb
+      this.touch();
+    });
+    // Give the arrow keys back to driving once the thumb is let go.
+    $('hour').addEventListener('pointerup', () => setTimeout(() => $('hour').blur()));
+    $('play').addEventListener('click', () => {
+      this.playing = !this.playing;
+      this.hourGoal = this.hour;
+      this._playButton();
+      this.touch();
+    });
     for (const input of document.querySelectorAll('[name="mode"]')) input.addEventListener('change', () => this.setMode(input.value));
     $('lap').addEventListener('click', () => this.lap(!this.auto));
     $('drop').addEventListener('click', () => this.drop());
@@ -289,7 +412,6 @@ class App {
   _theme() {
     const wanted = root.dataset.theme || (darkScheme.matches ? 'dark' : 'light');
     root.classList.toggle('dark', wanted === 'dark' || this.on.night);
-    root.classList.toggle('night', this.on.night);
   }
 
   progress(text, share) {
@@ -308,7 +430,7 @@ class App {
 
   _resize() {
     const w = $('app').clientWidth, h = $('app').clientHeight;
-    if (!w || !h) return;
+    if (!w || !h || !this.rig) return;
     this.renderer.setPixelRatio(this.scale);
     this.renderer.setSize(w, h, false);
     this.rig.resize(w, h);
@@ -320,7 +442,7 @@ class App {
     const app = $('app'), w = app.clientWidth, h = app.clientHeight;
     const layout = getComputedStyle(app).getPropertyValue('--layout').trim();
     const box = (id) => ($(id).offsetParent === null ? null : $(id).getBoundingClientRect());
-    const inset = { top: layout === 'wide' ? 0 : box('parts').bottom, bottom: 0, right: 0 };
+    const inset = { top: layout === 'wide' ? 0 : box(layout === 'tall' ? 'clock' : 'parts').bottom, bottom: 0, right: 0 };
     const foot = box('gauges') ?? (layout === 'tall' ? box('inspect') : null);
     if (foot) inset.bottom = h - foot.top;
     if (layout !== 'tall' && this.mode === 'inspect') inset.right = w - box('inspect').left;
@@ -352,10 +474,8 @@ class App {
     if (name === 'low') this.sim.lowRange = on;
     if (name === 'lockers') this.sim.lockers = on;
     if (name === 'night') {
-      if (Boolean(this.scenery.night) !== on) {
-        this._light(on);
-        if (!quietly && on !== this.on.lights) this.set('lights', on, true);
-      }
+      if (on) this.day = isNight(this.hour) ? HOURS.start : this.hour;
+      this.goToHour(on ? HOURS.night : this.day);
       this._theme();
     }
     this.lampsWere = null;
@@ -501,7 +621,8 @@ class App {
     this.last = now;
     this.tick++;
     const dt = Math.min(real, 1 / 15);
-    const { sim, jeep, rig, scenery } = this;
+    const { sim, jeep, rig, scenery, outdoors } = this;
+    this._clock(dt);
     const driving = this.mode === 'drive' && !this.settling;
     if (driving) this._drive(dt);
     else if (this.stand.update(dt, calm.matches) && this.settling) this.settling = false;
@@ -522,7 +643,16 @@ class App {
     rig.update(dt, matrix, eye, driving && Math.abs(sim.speed) > 0.7);
     jeep.setPixelSize(rig.pixelSize(this.scale));
     const focus = new THREE.Vector3(1.25, 0.8, 0).applyMatrix4(matrix);
-    scenery.update(calm.matches ? 0 : dt, matrix, focus);
+    outdoors.update(matrix, focus);
+    // Eyes get used to the dim cab.
+    this.adapt = (this.adapt ?? 1) + ((rig.view === 'driver' ? 1.55 : 1) - (this.adapt ?? 1)) * (1 - Math.exp(-dt * 3));
+    this.renderer.toneMappingExposure = this.daylight.exposure * this.adapt;
+    // Clean while it is being inspected, a little dustier with every metre driven.
+    this.dirt = Math.min(1, (this.dirt ?? 0.4) + (driving ? Math.abs(sim.speed) * dt * 0.0025 : 0));
+    const dust = outdoors.uniforms.uDust;
+    dust.value += ((driving ? this.dirt : 0) - dust.value) * (1 - Math.exp(-dt * 4));
+    this.shade.update(!this.shade.ready);
+    scenery.update(calm.matches ? 0 : dt, this.renderer.domElement.height, rig.camera.fov);
     this._lamps(driving);
     jeep.glare(rig.camera);
     this.gauges.update(dt, pose);
@@ -573,7 +703,7 @@ class App {
     }
   }
 
-  /** Off the edge of the board, or lying on its side: put it back. */
+  /** Down the hillside, or lying on its side: put it back. */
   _rescue(dt) {
     const { sim } = this;
     if (sim.pos[1] < -7 || !Number.isFinite(sim.pos[1])) {
@@ -603,22 +733,24 @@ class App {
   _lamps(driving) {
     const c = this.sim.controls;
     const brake = driving && (c.brake > 0.05 || (c.hold && Math.abs(this.sim.speed) > 0.1));
-    const key = `${this.on.lights}${brake}${this.on.night}`;
+    const key = `${this.on.lights}${brake}`;
     if (key === this.lampsWere) return;
     this.lampsWere = key;
-    this.jeep.setLamps({ head: this.on.lights, brake, dark: this.on.night });
+    this.jeep.setLamps({ head: this.on.lights, brake, dark: this.daylight.dark });
   }
 
-  /** Give up some sharpness if frames are taking too long. */
+  /** Give up some sharpness, and some grass, if frames are taking too long. */
   _pace(real) {
     if (real > 0.25) return; // a pause, not a slow frame
     this.slow = (this.slow ?? 0.016) * 0.96 + real * 0.04;
     if (this.tick % 45 || this.tick < 90) return;
     const least = phone ? 0.8 : 0.75;
-    if (this.slow > 0.026 && this.scale > least) {
+    if (this.slow < 0.026) return;
+    if (this.scale > least) {
       this.scale = Math.max(least, this.scale * 0.82);
       this._resize();
     }
+    this.scenery.detail = Math.max(0.35, this.scenery.detail * 0.8);
   }
 }
 
@@ -651,6 +783,7 @@ async function start(saved) {
     $('loading').classList.add('failed');
     $('loadText').textContent = error.message || 'The preview could not start.';
     $('retry').hidden = false;
-    $('openLocal').hidden = !app.scene;
+    // A model from a file still works once the scene is in.
+    app.world?.then(() => ($('openLocal').hidden = Boolean(app.lost)), () => {});
   }
 }

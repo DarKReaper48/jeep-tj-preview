@@ -1,15 +1,27 @@
-// The trail board: a 72 x 50 m slab with a loop of obstacles around a gravel yard.
-// Heights come from a smooth ground grid plus any number of solid objects "stamped" on top,
-// so the tires feel exactly the shapes that are drawn.
+// The hilltop: a loop of obstacles around a gravel yard, on 72 x 50 m of fairly level ground that rolls
+// off into the valley on every side. Heights come from a smooth ground grid plus any number of solid
+// objects "stamped" on top, so the tires feel exactly the shapes that are drawn.
 import * as THREE from 'three';
 
 export const HALF_X = 36;
 export const HALF_Z = 25;
 const CORNER = 6;
 const GRID = 0.4;
-const NX = Math.round((2 * HALF_X) / GRID) + 1;
-const NZ = Math.round((2 * HALF_Z) / GRID) + 1;
-const ABYSS = -60;
+
+/** Grid lines: evenly spaced over the trail, then wider and wider down the hillside. */
+function lines(half) {
+  const n = Math.round((2 * half) / GRID), out = Array.from({ length: n + 1 }, (_, i) => i * GRID - half);
+  let step = GRID;
+  for (let i = 0; i < SLOPE; i++) {
+    step *= 1.16;
+    out.push(out.at(-1) + step);
+    out.unshift(out[0] - step);
+  }
+  return Float64Array.from(out);
+}
+const SLOPE = 25;
+export const XS = lines(HALF_X), ZS = lines(HALF_Z);
+const NX = XS.length, NZ = ZS.length;
 
 export function rng(seed) {
   let a = seed >>> 0;
@@ -43,7 +55,7 @@ export function noise3(x, y, z) {
 }
 const smooth = (a, b, x) => fade(Math.min(1, Math.max(0, (x - a) / (b - a))));
 
-/** Signed distance to the rounded edge of the board, negative inside. */
+/** Signed distance to the rounded edge of the level ground, negative inside. */
 export function edgeDistance(x, z) {
   const qx = Math.abs(x) - (HALF_X - CORNER), qz = Math.abs(z) - (HALF_Z - CORNER);
   return Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0) - CORNER;
@@ -85,9 +97,13 @@ function baseHeight(x, z) {
     const dx = x - (-8.6 + i * 2.15), dz = z + 16.3 + (i % 2 ? 0.88 : -0.88);
     h += 0.4 * Math.exp(-((dx * dx) / 0.62 + (dz * dz) / 0.6));
   }
-  // Grass bank around the edge.
-  const e = -edgeDistance(x, z);
-  h += 0.5 * Math.exp(-(((e - 1.7) / 1.1) ** 2)) + 0.16 * noise2(x * 0.33 + 9, z * 0.33) * (1 - smooth(1.5, 4.5, e));
+  // Beyond the trail the hill rolls off, steeper and steeper.
+  const d = edgeDistance(x, z);
+  if (d > -5) {
+    const t = Math.max(0, (d - 13) / 48), wild = smooth(-5, 14, d);
+    h -= 40.8 * (t < 1 ? t ** 3 - t ** 4 / 2 : t - 0.5);
+    h += wild * (0.55 * noise2(x * 0.09 + 3, z * 0.09) + 0.2 * noise2(x * 0.27, z * 0.27 + 8) + 0.07 * noise2(x * 0.7 + 5, z * 0.7));
+  }
   return h;
 }
 
@@ -124,10 +140,24 @@ export function rockGeometry(seed, sx, sy, sz, detail = 3) {
   return g;
 }
 
+/** Which grid square a coordinate is in. */
+function square(list, half, v) {
+  if (v >= -half && v < half) return SLOPE + (((v + half) / GRID) | 0);
+  let lo = v < 0 ? 0 : list.length - 1 - SLOPE, hi = v < 0 ? SLOPE : list.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid] <= v) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
 export class Terrain {
-  constructor() {
+  /** `shapes` are the scanned rocks; without them the rocks are made up. */
+  constructor(shapes = null) {
+    this.shapes = shapes;
     this.grid = new Float32Array(NX * NZ);
-    for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) this.grid[j * NX + i] = baseHeight(i * GRID - HALF_X, j * GRID - HALF_Z);
+    for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) this.grid[j * NX + i] = baseHeight(XS[i], ZS[j]);
     this.loop = makeLoop();
     this.patches = [];
     this.cells = new Map();
@@ -138,19 +168,15 @@ export class Terrain {
 
   /** Smooth ground only. Matches the drawn triangles. */
   ground(x, z) {
-    const u = (x + HALF_X) / GRID, v = (z + HALF_Z) / GRID;
-    if (u < 0 || v < 0 || u > NX - 1 || v > NZ - 1) return ABYSS;
-    const i = Math.min(NX - 2, u | 0), j = Math.min(NZ - 2, v | 0);
-    const a = u - i, b = v - j, k = j * NX + i;
-    const g = this.grid;
+    const i = square(XS, HALF_X, x), j = square(ZS, HALF_Z, z);
+    const a = Math.min(1, Math.max(0, (x - XS[i]) / (XS[i + 1] - XS[i]))), b = Math.min(1, Math.max(0, (z - ZS[j]) / (ZS[j + 1] - ZS[j])));
+    const g = this.grid, k = j * NX + i;
     // Same diagonal as the mesh: (i+1, j) to (i, j+1).
     if (a + b <= 1) return g[k] + (g[k + 1] - g[k]) * a + (g[k + NX] - g[k]) * b;
     return g[k + NX + 1] + (g[k + NX] - g[k + NX + 1]) * (1 - a) + (g[k + 1] - g[k + NX + 1]) * (1 - b);
   }
 
   heightAt(x, z) {
-    // Off the edge of the board there is nothing. Only check near the rim.
-    if ((x > HALF_X - CORNER || x < CORNER - HALF_X || z > HALF_Z - CORNER || z < CORNER - HALF_Z) && edgeDistance(x, z) > 0) return ABYSS;
     let h = this.ground(x, z);
     const list = this.cells.get(((x + 512) | 0) * 1024 + ((z + 512) | 0));
     if (list) {
@@ -221,67 +247,85 @@ export class Terrain {
     this.objects.push({ kind, geometry, ...extra });
   }
 
-  _rock(seed, x, z, sx, sy, sz, sink, turn = 0, detail = 3) {
-    const g = rockGeometry(seed, sx, sy, sz, detail);
+  /**
+   * Put a scanned shape on the ground. `size` is the wanted width, height and depth; `sink` is the share
+   * of the height below ground. Made-up boulders stand in when the scans could not be loaded.
+   */
+  _rock(name, seed, x, z, [w, h, l], sink, turn = 0, tilt = 0) {
+    const shape = this.shapes?.[name];
+    let g;
+    if (shape) {
+      const s = shape.boundingBox.getSize(new THREE.Vector3());
+      g = shape.clone();
+      g.scale(w / s.x, h / s.y, l / s.z);
+    } else {
+      g = rockGeometry(seed, w / 2, h / 2, l / 2, w > 0.7 ? 3 : 2);
+      g.translate(0, h / 2, 0);
+    }
+    if (tilt) g.rotateZ(tilt * Math.cos(seed)).rotateX(tilt * Math.sin(seed));
     g.rotateY(turn);
-    g.translate(x, this.ground(x, z) + sy * (1 - 2 * sink), z);
+    g.translate(x, this.ground(x, z) - h * sink, z);
     this._add('rock', g, { tint: hash(seed, 7) });
   }
 
   _build() {
     const r = rng(41);
     // Rock garden on the south straight: small enough to crawl, dense enough to work the axles.
-    const placed = [];
+    const placed = [], kinds = ['slab', 'wedge', 'stoneA', 'block', 'stoneB', 'dome', 'wedge', 'stoneA'];
     for (let n = 0; n < 900 && placed.length < 40; n++) {
       const x = 0.6 + r() * 11.4, z = 15.85 + (r() - 0.5) * 4.6;
       const s = 0.2 + 0.3 * r() * r() + 0.06;
       if (placed.some((q) => Math.hypot(q.x - x, q.z - z) < (q.s + s) * 1.02)) continue;
       placed.push({ x, z, s });
-      this._rock(100 + placed.length, x, z, s * (1 + 0.35 * r()), s * (0.62 + 0.2 * r()), s * (1 + 0.25 * r()), 0.24, r() * 6.3, s > 0.36 ? 3 : 2);
+      const k = placed.length;
+      this._rock(kinds[k % kinds.length], 100 + k, x, z, [s * (2 + 0.5 * r()), s * (1.05 + 0.3 * r()), s * (2 + 0.6 * r())], 0.24, r() * 6.3, 0.12 * r());
     }
     // The boulder the Jeep starts on.
-    this._rock(7, START.x - 1.22, START.z + 0.86, 0.84, 0.34, 0.72, 0.16, 0.5, 4);
-    // Scenery boulders away from the wheel tracks.
-    for (const [x, z, s, seed] of [
-      [-17.4, 20.4, 1.25, 11], [-15.7, 21.3, 0.8, 12], [17.5, 20.2, 1.4, 13], [20.8, 10.4, 0.9, 14], [-24.4, 6, 1.3, 15],
-      [-25.2, 7.8, 0.75, 16], [-34, -11.6, 1.3, 17], [31.8, -15.5, 1.5, 18], [29.6, -17.4, 0.9, 19], [12.6, -8.4, 1.1, 20], [-4.6, -21, 1.2, 21],
-      [33, 14.4, 1.1, 22], [-19.6, -8.6, 1, 23],
-    ]) this._rock(seed, x, z, s * 1.15, s * 0.85, s, 0.22, seed, 3);
+    this._rock('block', 7, START.x - 1.22, START.z + 0.86, [1.45, 0.72, 1.7], 0.24, 1.35);
+    // Boulders away from the wheel tracks, and more out on the rim.
+    for (const [x, z, s, seed, name] of [
+      [-17.4, 20.4, 1.25, 11, 'dome'], [-15.7, 21.5, 0.8, 12, 'wedge'], [17.5, 20.2, 1.4, 13, 'block'], [20.8, 10.4, 0.9, 14, 'pile'], [-24.4, 6, 1.3, 15, 'block'],
+      [-25.2, 7.8, 0.75, 16, 'slab'], [-34, -11.6, 1.3, 17, 'dome'], [31.8, -15.5, 1.5, 18, 'pile'], [29.6, -17.4, 0.9, 19, 'wedge'], [12.6, -8.4, 1.1, 20, 'pile'], [-4.6, -21, 1.2, 21, 'block'],
+      [33, 14.4, 1.1, 22, 'dome'], [-19.6, -8.6, 1, 23, 'slab'], [-38, 4.5, 1.6, 24, 'block'], [-41, 6.8, 1, 25, 'pile'], [-33, 27, 1.5, 26, 'pile'], [6, 29.5, 1.7, 27, 'dome'], [8.6, 31, 1, 28, 'wedge'],
+      [35, 24, 1.3, 29, 'block'], [43, -2, 1.8, 30, 'pile'], [45, 0.8, 1.1, 33, 'dome'], [28, -29, 1.7, 34, 'block'], [2, -31, 1.4, 35, 'pile'], [-15, -28, 1.8, 36, 'dome'], [-17.6, -26.4, 0.9, 37, 'slab'], [-37, -24, 1.6, 38, 'block'],
+      [-51, -8, 1.9, 39, 'dome'], [19, 36, 1.8, 40, 'block'], [-12, 38, 1.7, 41, 'pile'], [52, 15, 1.9, 42, 'block'], [47, -21, 1.6, 43, 'dome'], [-46, 19, 1.8, 44, 'pile'],
+    ]) {
+      const shape = this.shapes?.[name], b = shape?.boundingBox.getSize(new THREE.Vector3()) ?? { x: 2.3, y: 1.7, z: 2 }, k = (2.35 * s) / Math.max(b.x, b.z);
+      this._rock(name, seed, x, z, [b.x * k, b.y * k, b.z * k], 0.2, seed, 0.06);
+    }
     // Logs across the west side.
     [[4.1, 0.15], [1.7, 0.19], [-1.1, 0.22]].forEach(([z, radius], i) => {
-      const g = new THREE.CylinderGeometry(radius * 0.94, radius, 4.6, 22, 6);
-      const p = g.attributes.position;
-      for (let k = 0; k < p.count; k++) {
-        const a = Math.atan2(p.getZ(k), p.getX(k));
-        const w = 1 + 0.05 * Math.sin(a * 3 + p.getY(k) * 0.9 + i) + 0.03 * Math.sin(a * 7 + i * 2);
-        p.setX(k, p.getX(k) * w);
-        p.setZ(k, p.getZ(k) * w);
+      const x = -30.1 + 0.15 * i, trunk = this.shapes?.trunk;
+      let g;
+      if (trunk) {
+        const s = trunk.boundingBox.getSize(new THREE.Vector3()), k = (2 * radius) / Math.max(s.y, s.z);
+        g = trunk.clone();
+        g.translate(0, -s.y / 2, 0);
+        g.rotateX(i * 2.2);
+        g.scale(4.5 / s.x, k, k);
+        if (i === 1) g.rotateY(Math.PI);
+      } else {
+        g = new THREE.CylinderGeometry(radius * 0.94, radius, 4.6, 22, 6);
+        g.rotateZ(Math.PI / 2);
       }
-      g.rotateZ(Math.PI / 2);
       g.rotateY(0.1 * (i - 1));
-      const x = -30.1 + 0.15 * i;
       g.translate(x, this.ground(x, z) + radius * 0.62, z);
-      g.computeVertexNormals();
-      this._add('log', g, { step: 0.03, radius });
+      this._add('log', g, { step: 0.03, radius, tint: 0.5 });
     });
-    // Two ledges on the way up the hill.
+    // Two rock steps on the way up the hill.
     for (const [x, z, turn, seed] of [[13.1, -14.9, -0.36, 31], [16.3, -13.55, -0.46, 32]]) {
-      const g = new THREE.BoxGeometry(1.5, 0.62, 3.7, 10, 3, 22);
-      const p = g.attributes.position;
-      for (let k = 0; k < p.count; k++) {
-        const X = p.getX(k), Y = p.getY(k), Z = p.getZ(k);
-        const n = noise3(X * 1.7 + seed, Y * 1.7, Z * 1.7), m = noise3(X * 5 + seed, Y * 5, Z * 5);
-        p.setXYZ(k, X * (1 + 0.1 * n) + 0.06 * m, Y + 0.05 * n + 0.015 * m, Z * (1 + 0.05 * n) + 0.05 * m);
-      }
+      const shape = this.shapes?.block;
+      const g = shape ? shape.clone() : new THREE.BoxGeometry(2.4, 1.47, 3.07, 10, 3, 22).translate(0, 0.735, 0);
+      const top = shape ? shape.boundingBox.max.y : 1.47;
+      g.scale(1.75 / 2.41, 0.62, 3.8 / 3.07);
+      if (seed === 32) g.rotateY(Math.PI);
       g.rotateZ(-0.06);
       g.rotateY(turn);
       // Slopes with the hill, standing about 0.2 m proud on the low side.
       const slope = Math.atan((this.ground(x + 0.7, z) - this.ground(x - 0.7, z)) / 1.4);
-      const m = new THREE.Matrix4().makeRotationZ(slope * 0.55);
-      g.applyMatrix4(m);
-      g.translate(x, this.ground(x, z) - 0.225, z);
-      g.computeVertexNormals();
-      this._add('ledge', g, { tint: 0.4 });
+      g.applyMatrix4(new THREE.Matrix4().makeRotationZ(slope * 0.55));
+      g.translate(x, this.ground(x, z) + (shape ? 0.085 : -0.08) - top * 0.62, z);
+      this._add('rock', g, { tint: 0.4 });
     }
     // Flex ramp in the yard: a 20 degree wedge for one side of the Jeep.
     {
@@ -295,4 +339,4 @@ export class Terrain {
     }
   }
 }
-export { GRID, NX, NZ, ABYSS };
+export { NX, NZ };

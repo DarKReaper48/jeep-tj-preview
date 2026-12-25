@@ -23,6 +23,10 @@ export class Gauges {
     }
     const were = off.map((o) => o.visible);
     off.forEach((o) => (o.visible = false));
+    // Only the outline matters, so everything is drawn in one plain colour.
+    const stage = new THREE.Scene(), parent = jeep.object.parent;
+    stage.overrideMaterial = new THREE.MeshBasicMaterial();
+    stage.add(jeep.object);
     jeep.object.updateMatrixWorld(true);
     renderer.shadowMap.autoUpdate = false;
     renderer.setClearColor(0, 0);
@@ -35,7 +39,7 @@ export class Gauges {
       cam.lookAt(c);
       renderer.setRenderTarget(target);
       renderer.clear();
-      renderer.render(jeep.object, cam);
+      renderer.render(stage, cam);
       const px = new Uint8Array(W * H * 4);
       renderer.readRenderTargetPixels(target, 0, 0, W, H, px);
       target.dispose();
@@ -54,6 +58,8 @@ export class Gauges {
     renderer.setRenderTarget(keep.target);
     renderer.setClearColor(keep.colour, keep.alpha);
     renderer.shadowMap.autoUpdate = keep.shadows;
+    parent?.add(jeep.object);
+    stage.overrideMaterial.dispose();
     jeep.object.matrix.copy(keep.matrix);
     jeep.object.updateMatrixWorld(true);
   }

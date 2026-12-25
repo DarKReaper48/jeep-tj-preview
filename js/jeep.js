@@ -1,5 +1,6 @@
 // Draws the Jeep. Bodies are merged into one mesh per piece and appearance, and every frame
-// each piece is placed from the suspension, steering and hinge positions.
+// each piece is placed from the suspension, steering and hinge positions. Every corner carries how
+// much light from around reaches it (`shade`, filled in by JeepShade in light.js).
 import * as THREE from 'three';
 import { planeOf, readModel, readRig, verticesOf } from './model.js';
 import { FINISH, GAUGES, NO_SHADOW, PARTS, SHELL, VEHICLE } from './config.js';
@@ -16,17 +17,18 @@ const EXPLODE = {
 const LAMPS = ['headlight', 'tailLight', 'brakeLight', 'marker'];
 
 export class Jeep {
-  /** `lite` trades fine detail for speed on phones. */
-  static async load(buffer, { lite = false } = {}) {
+  /** `outdoors` lights it (see light.js); `lite` trades fine detail for speed on phones. */
+  static async load(buffer, outdoors, { lite = false } = {}) {
     const model = await readModel(buffer);
     const rig = readRig(model);
     if (!rig.wheels.frontL || !rig.wheels.rearL || rig.spec.front.links.length < 4 || rig.spec.rear.links.length < 4) {
       throw new Error('This export is missing: ' + rig.missing.join(', '));
     }
-    return new Jeep(model, rig, lite);
+    return new Jeep(model, rig, outdoors, lite);
   }
 
-  constructor(model, rig, lite) {
+  constructor(model, rig, outdoors, lite) {
+    this.outdoors = outdoors;
     this.info = model.info;
     this.rig = rig;
     this.lite = lite;
@@ -61,22 +63,44 @@ export class Jeep {
     this._headlights();
   }
 
-  /** One wide light for the pair of lamps, and a glow around each. */
+  /**
+   * Headlights that throw shadows: one for each lamp, or a single one for the pair on phones. They stay in
+   * the scene when off, because adding a light would make every surface's shader build again.
+   */
   _headlights() {
-    this.beam = new THREE.SpotLight(0xffefd2, 0, 60, 0.62, 0.85, 1.6);
+    this.beams = [];
     this.glows = [];
-    if (this.lampAt.length) {
-      const c = this.lampAt.reduce((s, p) => s.add(p), new THREE.Vector3()).divideScalar(this.lampAt.length);
-      this.beam.position.set(c.x - 0.1, c.y, 0);
-      this.beam.target.position.set(c.x - 14, c.y - 1.5, 0);
-      for (const p of this.lampAt) {
-        const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffe9c4, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
-        glow.position.copy(p).setX(p.x - 0.06);
-        glow.visible = false;
-        this.glows.push(glow);
-      }
+    const at = this.lampAt, middle = at.reduce((s, p) => s.add(p), new THREE.Vector3()).divideScalar(at.length || 1);
+    for (const p of this.lite ? [middle.setZ(0)] : at.length ? at : [middle]) {
+      const beam = new THREE.SpotLight(0xffe2bd, 0, 70, 0.62, 0.35, 2);
+      beam.map = beamTexture();
+      beam.castShadow = true;
+      beam.position.copy(p).setX(p.x - 0.1);
+      beam.target.position.copy(p).setX(p.x - 10);
+      const s = beam.shadow;
+      s.mapSize.setScalar(this.lite ? 512 : 1024);
+      s.camera.near = 0.12;
+      s.bias = -0.0006;
+      s.normalBias = 0.02;
+      s.radius = this.lite ? 1.4 : 2;
+      s.autoUpdate = false;
+      this.beams.push(beam);
+      this.object.add(beam, beam.target);
     }
-    this.object.add(this.beam, this.beam.target, ...this.glows);
+    for (const p of at) {
+      const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffe9c4, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+      glow.position.copy(p).setX(p.x - 0.06);
+      glow.visible = false;
+      this.glows.push(glow);
+      this.object.add(glow);
+    }
+    // The red the tail lamps leave on the ground behind.
+    if (this.lite || !this.tailAt.length) return;
+    const c = this.tailAt.reduce((s, p) => s.add(p), new THREE.Vector3()).divideScalar(this.tailAt.length);
+    this.tail = new THREE.SpotLight(0xff1606, 0, 7, 1.2, 1, 2);
+    this.tail.position.set(c.x + 0.05, c.y, 0);
+    this.tail.target.position.set(c.x + 2, c.y - 0.9, 0);
+    this.object.add(this.tail, this.tail.target);
   }
 
   /** The glow swells as the lamps point at the camera. */
@@ -87,8 +111,8 @@ export class Jeep {
       const d = eye.clone().sub(g.position), away = d.length();
       const facing = Math.max(0, -d.x / away) ** 3;
       g.visible = facing > 0.01;
-      g.material.opacity = facing * (this._dark ? 0.95 : 0.35);
-      g.scale.setScalar((this._dark ? 1.5 : 0.7) * (0.5 + 0.5 * facing));
+      g.material.opacity = facing * (0.22 + 0.6 * this._dark);
+      g.scale.setScalar((0.6 + 0.8 * this._dark) * (0.5 + 0.5 * facing));
     }
   }
 
@@ -115,6 +139,7 @@ export class Jeep {
       m.emissive = new THREE.Color({ headlight: 0xfff2d6, tailLight: 0xff1408, brakeLight: 0xff1408, marker: 0xff8a10 }[lamp]);
       m.emissiveIntensity = 0;
     }
+    this.outdoors.light(m, { own: true, key: glass ? 'glass' : '' });
     this.materials.set(key, m);
     return m;
   }
@@ -168,7 +193,10 @@ export class Jeep {
         }
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
-        geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 4, true));
+        for (let i = 3; i < normals.length; i += 4) normals[i] = 127;
+        const packed = new THREE.InterleavedBuffer(normals, 4);
+        geometry.setAttribute('normal', new THREE.InterleavedBufferAttribute(packed, 3, 0, true));
+        geometry.setAttribute('shade', new THREE.InterleavedBufferAttribute(packed, 1, 3, true));
         geometry.computeBoundingSphere();
         const mesh = new THREE.Mesh(geometry, material);
         mesh.userData.solid = material;
@@ -226,7 +254,9 @@ export class Jeep {
       if (normal.x < 0) normal.negate(); // toward the driver
       this._column = { centre, normal };
     }
-    this.lampAt = model.bodies.filter((b) => PARTS.headlightLens.test(b.name)).map((b) => b.box.getCenter(new THREE.Vector3()));
+    const middles = (pattern) => model.bodies.filter((b) => pattern.test(b.name)).map((b) => b.box.getCenter(new THREE.Vector3()));
+    this.lampAt = middles(PARTS.headlightLens);
+    this.tailAt = middles(PARTS.tailLight);
     // Where the driver's eyes are: above the driver's seat cushion, behind the wheel.
     const seat = this.pieces.find((p) => PARTS.driverSeat.test(p.component) && p.box.getCenter(new THREE.Vector3()).z > 0);
     const s = seat ? seat.box : null;
@@ -407,10 +437,15 @@ export class Jeep {
     }
   }
 
-  setLamps({ head, brake, dark = false }) {
+  /** `dark` runs from 0 by day to 1 at night, when the same lamps look far brighter. */
+  setLamps({ head, brake, dark = 0 }) {
     this._lit = head;
     this._dark = dark;
-    this.beam.intensity = head ? (dark ? 300 : 50) : 0;
+    for (const b of this.beams) {
+      b.intensity = head ? (40 + 5200 * dark) * (this.lite ? 1.6 : 1) : 0;
+      b.shadow.autoUpdate = head && dark > 0.02;
+    }
+    if (this.tail) this.tail.intensity = (brake ? 1.5 : head ? 0.22 : 0) * dark;
     if (!head) for (const g of this.glows) g.visible = false;
     const set = (lamp, v) => {
       for (const [k, m] of this.materials) if (k.endsWith(':' + lamp)) m.emissiveIntensity = v;
@@ -508,7 +543,8 @@ export class Jeep {
     this.object.removeFromParent();
     for (const p of this.pieces) for (const m of p.meshes) m.geometry.dispose();
     for (const m of this.materials.values()) m.dispose();
-    this.beam.dispose();
+    for (const b of this.beams) b.dispose();
+    this.tail?.dispose();
   }
 }
 
@@ -524,6 +560,29 @@ function between(a, b, p, q) {
   const m = new THREE.Matrix4().makeRotationFromQuaternion(new THREE.Quaternion().setFromUnitVectors(from, to));
   const r = a.clone().applyMatrix4(m);
   return m.setPosition(p.x - r.x, p.y - r.y, p.z - r.z);
+}
+
+let beamMap;
+/** What a headlight throws on a wall: a bright middle, a wide spread below it and little above. */
+function beamTexture() {
+  if (beamMap) return beamMap;
+  const n = 256, data = new Uint8Array(n * n * 4), reach = Math.tan(0.62), bump = (x, w) => Math.exp(-((x / w) ** 2));
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const h = Math.atan((((i + 0.5) / n) * 2 - 1) * reach) * (180 / Math.PI), v = Math.atan((((j + 0.5) / n) * 2 - 1) * reach) * (180 / Math.PI);
+      // The cut-off at the top steps up a little on the passenger side, and the ribbed lens leaves faint stripes.
+      const cut = 1 / (1 + Math.exp((v - 0.4 - 1.1 / (1 + Math.exp(-h * 1.2))) * 2.2));
+      const stripes = 1 + 0.07 * Math.sin(h * 2.1) + 0.05 * Math.sin(h * 5.3 + 1);
+      const spot = bump(h - 0.8, 6) * bump(v + 1.8, 2.1), spread = 0.3 * bump(h, 17) * bump(v + 3.4, 3.8), near = 0.06 * bump(h, 27) * bump(v + 11, 10);
+      const light = ((spot + spread + near) * stripes * cut + 0.006) ** (1 / 2.2) * 255;
+      data.set([light, light, light, 255], (j * n + i) * 4);
+    }
+  }
+  beamMap = new THREE.DataTexture(data, n, n);
+  beamMap.colorSpace = THREE.SRGBColorSpace;
+  beamMap.magFilter = beamMap.minFilter = THREE.LinearFilter;
+  beamMap.needsUpdate = true;
+  return beamMap;
 }
 
 let glowMap;
