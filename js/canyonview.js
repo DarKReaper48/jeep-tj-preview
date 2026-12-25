@@ -11,7 +11,8 @@ import { Dust, noiseMap, smooth, still } from './scenery.js';
 import { rng } from './terrain.js';
 
 const BASE = 'scene/pritchett/';
-const QUADS = 32, SIDE = QUADS + 1, FINEST = 8, LEVELS = 8; // squares of 8 m to 1024 m, each 32 x 32 pieces
+const QUADS = 32, SIDE = QUADS + 1, FINEST = 4, LEVELS = 9; // squares of 4 m to 1024 m, each 32 x 32 pieces
+const SHARP = 0, CLOSE = 5; // the finest ones are only for the big obstacles; these many know the trail and its marks
 const DIRT = [0.42, 0.24, 0.135]; // the red dust of the place
 const SEASON = { lat: 38.53, dec: -7.5, ground: [0.3, 0.185, 0.12], rock: [0.36, 0.19, 0.115] }; // the middle of October
 /** Rings of the far skyline: how many metres out each one is, along the axes. */
@@ -20,23 +21,27 @@ const RINGS = Array.from({ length: 30 }, (_, i) => (i ? 3131.2 * (12.2 / 1.03) *
 /** Everything the canyon needs, fetched and put together. */
 export async function openCanyon(renderer, { lite, rocks, plants, count }) {
   const daylight = await count(Daylight.load(renderer, { lite, place: SEASON }));
-  const [ground, colour, light, shade, far, bushes, { shapes, ...stone }, leaves] = await Promise.all([
-    loadGround({ lite, folder: `${BASE}ground` }), loadTexture(renderer, `${BASE}colour.webp`, { mip: true, colour: true }), loadPair(`${BASE}light.webp`), loadGrey(`${BASE}shade.webp`),
+  const [ground, colour, light, shade, stain, far, bushes, { shapes, ...stone }, leaves] = await Promise.all([
+    loadGround({ lite, folder: `${BASE}ground` }), loadTexture(renderer, `${BASE}colour.webp`, { mip: true, colour: true }), loadPair(`${BASE}light.webp`), loadGrey(`${BASE}shade.webp`), loadGrey(`${BASE}stain.webp`),
     fetch(`${BASE}far.png`).then((r) => r.arrayBuffer()).then(readHeights), fetch(`${BASE}plants.json`).then((r) => r.json()), rocks, plants,
   ].map(count));
-  const terrain = await count(Canyon.load(shapes, shade));
+  const terrain = await count(Canyon.load(shapes, shade, stain));
   const outdoors = new Outdoors(renderer, daylight, { lite, wide: { open: light.tex, dirt: DIRT } });
   const scenery = new CanyonView(terrain, outdoors, { ground, colour, light, far, bushes, stone, shapes, leaves }, { lite });
   return { terrain, daylight, outdoors, scenery };
 }
 
-/** GLSL: a square of ground, sliding toward the shape of the next coarser one before that takes over. */
+/**
+ * GLSL: a square of ground, sliding toward the shape of the next coarser one before that takes over.
+ * `under` moves the foot of a ledge back below it.
+ */
 const SQUARE = {
-  pars: 'attribute vec2 high; attribute vec4 facing; uniform vec3 uEye; uniform float uSplit;',
+  pars: 'attribute vec2 high; attribute vec4 facing, under; uniform vec3 uEye; uniform float uSplit, uSharp;',
   place: `
     vec4 flat_ = modelMatrix * vec4(position.x, 0.0, position.z, 1.0);
-    float span = uSplit * 2.0 * length(modelMatrix[0].xyz), slide = smoothstep(0.76 * span, 0.98 * span, distance(flat_.xz, uEye.xz));
-    transformed = vec3(position.x, mix(high.x, high.y, slide) + position.y * length(modelMatrix[0].xyz) * 0.07, position.z);`,
+    float size_ = length(modelMatrix[0].xyz), span = size_ < 6.0 ? uSharp : uSplit * 2.0 * size_, slide = smoothstep(0.76 * span, 0.98 * span, distance(flat_.xz, uEye.xz));
+    transformed = vec3(position.x, mix(high.x, high.y, slide) + position.y * size_ * 0.07, position.z);
+    transformed.xz += under.xy * (1.0 - slide) / size_;`,
 };
 
 /** GLSL: the canyon's surfaces, up close and from far away. */
@@ -44,7 +49,7 @@ const GROUND = {
   pars: `
     uniform highp sampler2DArray uGround, uSlope;
     uniform sampler2D uColour, uNoise;
-    varying vec4 vPlace;
+    varying vec4 vPlace, vStain;
     const float SIZE[6] = float[6](2.0, 2.3, 2.5, 3.4, 3.1, 4.6); // metres across each photograph
     vec4 photo(int i, vec2 p, vec2 dx, vec2 dy, float k, out vec2 slope) {
       k /= SIZE[i];
@@ -53,7 +58,7 @@ const GROUND = {
       return vec4(c.rgb / 0.35, c.a); // stored relative to its own average
     }
     /** A wall seen from one side: q runs along it and up, lie is the height among its beds. Slope along and up it in tilt. */
-    vec3 wallAt(vec2 q, vec2 qx, vec2 qy, float lie, float height, float sheer, out vec3 tone, out vec2 tilt) {
+    vec3 wallAt(vec2 q, vec2 qx, vec2 qy, float lie, float height, float sheer, float ledge, out vec3 tone, out vec2 tilt) {
       vec2 s, s2;
       vec4 beds = photo(4, vec2(q.x, lie), qx, qy, 1.0, s), wall = photo(5, q, qx, qy, 1.0, s2);
       #ifdef FINE
@@ -69,11 +74,22 @@ const GROUND = {
       float streak = texture2D(uNoise, vec2(q.x * 0.045, height * 0.0035)).b * 0.6 + texture2D(uNoise, vec2(q.x * 0.19, height * 0.009)).b * 0.4;
       tone = mix(tone, vec3(0.085, 0.05, 0.042), 0.72 * sheer * smoothstep(0.52, 0.72, streak + 0.1 * layer.b));
       tilt = mix(s, s2, smoothWall) + vec2(0.0, 0.28 * (0.5 - thin.a));
+      if (ledge > 0.01) {
+        // A ledge is a stack of beds, each worn back a little under the next.
+        float a = texture2D(uNoise, vec2(q.x * 0.012, lie * 0.21)).g, b = texture2D(uNoise, vec2(q.x * 0.012, lie * 0.21 + 0.004)).g, c = texture2D(uNoise, vec2(q.x * 0.021 + 0.3, lie * 0.47)).r;
+        tone *= mix(1.0, 0.42, ledge * max(smoothstep(0.56, 0.7, a), 0.6 * smoothstep(0.6, 0.7, c)));
+        tilt.y += ledge * clamp((a - b) * 9.0, -0.6, 0.6);
+      }
       return mix(beds.rgb, wall.rgb, smoothWall);
     }`,
   colour: `
     vec3 P = vWorld, Dx = dFdx(P), Dy = dFdy(P), up = inverseTransformDirection(normalize(vNormal), viewMatrix);
     vec2 p = P.xz, dx = Dx.xz, dy = Dy.xz;
+    // Between two corners the ground can drop a metre. Take how steep that is from the picture itself.
+    if (vStain.z > 0.0) {
+      float lie_ = mix(up.y, abs(normalize(cross(Dx, Dy)).y), 0.85 * vStain.z);
+      up = vec3(normalize(up.xz + 1e-4) * sqrt(max(0.0, 1.0 - lie_ * lie_)), lie_).xzy;
+    }
     vec4 nA = texture2D(uNoise, p * 0.021), nB = texture2D(uNoise, p * 0.11 + 0.3), nC = texture2D(uNoise, p * 0.0023 + 0.1);
     float away = distance(P, cameraPosition), nearBy = vPlace.w;
     vec3 real = texture2D(uColour, p / 6144.0 + 0.5).rgb;
@@ -129,18 +145,18 @@ const GROUND = {
     push *= 1.0 - 0.6 * rut;
     if (steep > 0.01) {
       // Walls: beds of rock seen from the side, with dark desert varnish running down the sheer ones.
-      float lie = P.y + 5.0 * (nC.r - 0.5) + 0.9 * (nA.r - 0.5), sheer = smoothstep(0.55, 0.25, up.y);
+      float lie = P.y + 5.0 * (nC.r - 0.5) + 0.9 * (nA.r - 0.5), sheer = smoothstep(0.55, 0.25, up.y) * (1.0 - 0.75 * vStain.w);
       // Seen from the south or north, from the east or west, or a little of both near the corners.
       float turn = smoothstep(0.38, 0.62, abs(up.z) / (abs(up.x) + abs(up.z) + 1e-4));
       vec3 side_ = vec3(0.0), tone = vec3(0.0), way = vec3(0.0), t1;
       vec2 tilt;
       if (turn > 0.01) {
-        side_ += turn * wallAt(P.xy, Dx.xy, Dy.xy, lie, P.y, sheer, t1, tilt);
+        side_ += turn * wallAt(P.xy, Dx.xy, Dy.xy, lie, P.y, sheer, vStain.w, t1, tilt);
         tone += turn * t1;
         way += turn * vec3(tilt.x, -tilt.y, 0.0);
       }
       if (turn < 0.99) {
-        side_ += (1.0 - turn) * wallAt(P.zy, Dx.zy, Dy.zy, lie, P.y, sheer, t1, tilt);
+        side_ += (1.0 - turn) * wallAt(P.zy, Dx.zy, Dy.zy, lie, P.y, sheer, vStain.w, t1, tilt);
         tone += (1.0 - turn) * t1;
         way += (1.0 - turn) * vec3(0.0, -tilt.y, tilt.x);
       }
@@ -151,6 +167,13 @@ const GROUND = {
     float fade = smoothstep(1500.0, 200.0, away);
     vec3 earth = base * mix(vec3(1.0), look, 0.35 + 0.65 * fade) * mix(1.0, mark, 0.75 * (1.0 - 0.6 * steep));
     earth *= 0.8 + 0.3 * nA.b + 0.18 * (nB.a - 0.5) + 0.2 * (nC.g - 0.3);
+    // Where tires climb they leave rubber, drawn out along the slope. A few beds are yellow.
+    if (vStain.x + vStain.y > 0.01) {
+      vec4 worn = texture2D(uNoise, p * vec2(0.31, 0.37)), fineWorn = texture2D(uNoise, p * 1.3 + 0.4);
+      earth = mix(earth, earth * vec3(1.2, 1.0, 0.62) + vec3(0.015, 0.008, 0.0), smoothstep(0.25, 0.75, vStain.y + 0.5 * (worn.g - 0.5)));
+      float black = smoothstep(0.3, 0.72, vStain.x * 1.1 + 0.6 * (worn.r - 0.5) + 0.35 * (fineWorn.b - 0.5));
+      earth = mix(earth, vec3(0.085, 0.078, 0.08) * (0.7 + 0.6 * look.g), 0.62 * black);
+    }
     // Junipers too far away to stand there themselves.
     vec4 dots = texture2D(uNoise, p * 0.043 + 0.17);
     float wood = smoothstep(0.62, 0.7, dots.a * 0.7 + dots.b * 0.3 + 0.35 * clamp(green - 0.27, 0.0, 0.5)) * (1.0 - steep) * smoothstep(170.0, 330.0, away);
@@ -160,7 +183,7 @@ const GROUND = {
 };
 
 /** A rougher copy of a shape: corners that fall in the same cell of a coarse grid become one. */
-function simpler(shape, cells = 6) {
+function simpler(shape, cells) {
   const P = shape.attributes.position, N = shape.attributes.normal, U = shape.attributes.uv, { min, max } = shape.boundingBox, of = new Map(), to = new Uint16Array(P.count), sums = [];
   const cell = (v, k) => Math.min(cells - 1, Math.floor(((v - min[k]) / (max[k] - min[k])) * cells));
   for (let i = 0; i < P.count; i++) {
@@ -194,7 +217,7 @@ export class CanyonView {
     this.pictures = [ground.colour, ground.slope, colour, light.tex, this.noise.tex];
     this.detail = 1;
     this.split = lite ? 1.25 : 2.1; // a square is cut in four when it is nearer than this many times its width
-    this.shared = { uEye: { value: new THREE.Vector3() }, uSplit: { value: this.split } };
+    this.shared = { uEye: { value: new THREE.Vector3() }, uSplit: { value: this.split }, uSharp: { value: this._sharp() } };
     this.uClear = { value: 0 }; // plants closer to the camera than this let the Jeep show through
     this.surfaces = { uGround: { value: ground.colour }, uSlope: { value: ground.slope }, uColour: { value: colour }, uNoise: { value: this.noise.tex } };
     this._squares();
@@ -243,12 +266,13 @@ export class CanyonView {
 
     const { outdoors, shared } = this;
     this.groundMaterial = outdoors.light(new THREE.MeshLambertMaterial(), {
-      vertexPars: `${SQUARE.pars} attribute vec4 place; varying vec4 vPlace;`,
+      vertexPars: `${SQUARE.pars} attribute vec4 place, stain; varying vec4 vPlace, vStain;`,
       vertex: `${SQUARE.place}
         vec2 lean = mix(facing.xy, facing.zw, slide);
         transformedNormal = (viewMatrix * vec4(lean.x, sqrt(max(0.0, 1.0 - dot(lean, lean))), lean.y, 0.0)).xyz;
         vNormal = normalize(transformedNormal);
-        vPlace = place;`,
+        vPlace = place;
+        vStain = stain * vec4(1.0, 1.0, 1.0 - slide, 1.0);`,
       ...GROUND,
       open: 'vPlace.z',
       uniforms: { ...shared, ...this.surfaces },
@@ -276,10 +300,10 @@ export class CanyonView {
       }
     }
     const n = this.corners, geometry = new THREE.BufferGeometry().setAttribute('position', this.grid);
-    const s = { high: new Float32Array(n * 2), facing: new Int16Array(n * 4), place: new Uint8Array(n * 4) };
+    const s = { high: new Float32Array(n * 2), facing: new Int16Array(n * 4), place: new Uint8Array(n * 4), under: new Int8Array(n * 4), stain: new Uint8Array(n * 4) };
     geometry.setAttribute('high', new THREE.BufferAttribute(s.high, 2));
     geometry.setAttribute('facing', new THREE.BufferAttribute(s.facing, 4, true));
-    geometry.setAttribute('place', new THREE.BufferAttribute(s.place, 4, true));
+    for (const name of ['place', 'under', 'stain']) geometry.setAttribute(name, new THREE.BufferAttribute(s[name], 4, true));
     geometry.setIndex(this.triangles);
     geometry.boundingSphere = new THREE.Sphere();
     s.mesh = still(new THREE.Mesh(geometry, this.groundMaterial));
@@ -308,7 +332,13 @@ export class CanyonView {
       out[o] = -dx * l;
       out[o + 1] = -dz * l;
     };
-    const near = level < 4, soft = [0, 0, 0, 0];
+    const near = level < CLOSE, sharp = level <= CLOSE && T.isSharp(x0 + size / 2, z0 + size / 2), soft = this.soft ??= [0, 0, 0];
+    s.under.fill(0);
+    s.stain.fill(0);
+    if (level === SHARP) {
+      const c = (this._cuts ??= new Float32Array((SIDE + 2) ** 2 * 4));
+      for (let b = -1, k = 0; b <= SIDE; b++) for (let a = -1; a <= SIDE; a++, k += 4) this._cut(x0 + a * step, z0 + b * step, at(a, b), c, k);
+    }
     for (let b = 0; b < SIDE; b++) {
       for (let a = 0; a < SIDE; a++) {
         const k = b * SIDE + a, h = at(a, b), oa = a & 1, ob = b & 1;
@@ -316,7 +346,7 @@ export class CanyonView {
         const coarse = oa && ob ? (at(a + 1, b - 1) + at(a - 1, b + 1)) / 2 : oa ? (at(a - 1, b) + at(a + 1, b)) / 2 : ob ? (at(a, b - 1) + at(a, b + 1)) / 2 : h;
         s.high[k * 2] = h - low;
         s.high[k * 2 + 1] = coarse - low;
-        lean(a, b, 1, s.facing, k * 4);
+        lean(a, b, level === SHARP ? 2 : 1, s.facing, k * 4);
         if (!oa && !ob) lean(a, b, 2, s.facing, k * 4 + 2);
         let side = 255, shade = 143, open = 255, close = 0;
         if (near) {
@@ -330,6 +360,23 @@ export class CanyonView {
           // Hollows and the feet of ledges see less of the sky.
           const r = 1.1 + step, m = T.near, d = (m.at(x + r, z) + m.at(x - r, z) + m.at(x, z + r) + m.at(x, z - r)) / 4 - m.at(x, z);
           open = 255 * Math.min(1, Math.max(0.35, 1 - (0.75 * d) / r));
+          if (sharp) {
+            T.stain(x, z, soft);
+            s.stain[k * 4] = soft[0];
+            s.stain[k * 4 + 1] = soft[1];
+            s.stain[k * 4 + 3] = 255;
+            if (level === SHARP) {
+              const c = this._cuts, o = ((b + 1) * (SIDE + 2) + a + 1) * 4;
+              // Evened out over the corners round it, so that a ledge running across the grid has no teeth.
+              for (let v = 0; v < 2; v++) {
+                let sum = 0;
+                for (let q = -1; q <= 1; q++) for (let p = -1; p <= 1; p++) sum += c[o + (q * (SIDE + 2) + p) * 4 + v] * (2 - Math.abs(p)) * (2 - Math.abs(q));
+                s.under[k * 4 + v] = (sum / 16) * 127;
+              }
+              s.stain[k * 4 + 2] = c[o + 2];
+              open = Math.min(open, c[o + 3]);
+            }
+          }
         }
         s.place[k * 4] = side;
         s.place[k * 4 + 1] = shade;
@@ -351,10 +398,10 @@ export class CanyonView {
       const to = SIDE * SIDE + n;
       s.high.copyWithin(to * 2, k * 2, k * 2 + 2);
       F.copyWithin(to * 4, k * 4, k * 4 + 4);
-      s.place.copyWithin(to * 4, k * 4, k * 4 + 4);
+      for (const v of [s.place, s.under, s.stain]) v.copyWithin(to * 4, k * 4, k * 4 + 4);
     });
     const { mesh, shadow } = s, g = mesh.geometry;
-    for (const name of ['high', 'facing', 'place']) g.attributes[name].needsUpdate = true;
+    for (const name of ['high', 'facing', 'place', 'under', 'stain']) g.attributes[name].needsUpdate = true;
     const mid = (high - low) / 2;
     g.boundingSphere.center.set(0.5, mid, 0.5);
     g.boundingSphere.radius = Math.hypot(0.72, mid / size + 0.05); // grows with the square's own scale
@@ -368,13 +415,41 @@ export class CanyonView {
     return s;
   }
 
+  /**
+   * The foot of a ledge: moved back under it by up to half a metre, and darker the higher the ledge above it.
+   * The tires feel the ledge from above, where nothing changes. Writes how far east and south to move, how much of
+   * a cliff it is and how much sky it sees (both 0 to 255).
+   */
+  _cut(x, z, h, out, k) {
+    const T = this.terrain, r = 0.375, e = T.shape(x + r, z) - h, w = T.shape(x - r, z) - h, s = T.shape(x, z + r) - h, n = T.shape(x, z - r) - h;
+    const gx = e - w, gz = s - n, steep = Math.hypot(gx, gz);
+    out[k] = out[k + 1] = 0;
+    out[k + 2] = 255 * smooth(0.45, 1, Math.max(Math.abs(e), Math.abs(w), Math.abs(s), Math.abs(n)));
+    out[k + 3] = 255;
+    const rise = steep < 0.2 ? 0 : T.shape(x + (gx / steep) * r, z + (gz / steep) * r) - h;
+    if (rise < 0.12) return;
+    const deep = T.stain(x, z, (this.soft ??= [0, 0, 0]))[2] / 255;
+    // Low steps keep their foot where it is: there, moving it would only fold the ground.
+    const back = smooth(0.5, 0.95, rise) * Math.min(0.5, deep * 0.62 * rise * (0.75 + 0.5 * this.noise.at(x * 0.31, z * 0.31, 1)));
+    out[k] = (back * gx) / steep;
+    out[k + 1] = (back * gz) / steep;
+    out[k + 3] = 255 * Math.max(0.16, 1 - 0.8 * rise * (0.5 + deep) * smooth(0.18, 0.5, rise));
+  }
+
+  /** How far off the finest squares are used: until just before the ones round them start to change. */
+  _sharp() {
+    return 0.74 * this.split * FINEST * 4;
+  }
+
   /** Pick the squares to draw. Returns false where something is missing and there was no time left to make it. */
   _pick(level, i, j, out) {
     const size = FINEST << level, e = this.shared.uEye.value, key = level * 0x1000000 + (i + 2048) * 4096 + j + 2048;
     const dx = Math.max(i * size - e.x, 0, e.x - (i + 1) * size), dz = Math.max(j * size - e.z, 0, e.z - (j + 1) * size);
     let own = this.made.get(key);
     const make = () => (performance.now() < this.until ? (own = this._make(level, i, j, key)) : null);
-    if (level === 0 || Math.hypot(dx, dz) >= this.split * size) {
+    // The finest squares are only made where the ground is known that well.
+    const away = Math.hypot(dx, dz), sharp = level === SHARP + 1 && this.terrain.isSharp((i + 0.5) * size, (j + 0.5) * size);
+    if (level === SHARP || (level === SHARP + 1 ? !sharp || away >= this.shared.uSharp.value : away >= this.split * size)) {
       own ??= make();
       if (!own) {
         this.missed = true;
@@ -388,7 +463,7 @@ export class CanyonView {
     let whole = true;
     for (let n = 0; n < 4; n++) whole = this._pick(level - 1, i * 2 + (n & 1), j * 2 + (n >> 1), out) && whole;
     // Keep the coarser one at hand, for when this part falls behind.
-    if (whole && !own && !this.hurry && level < 4) make();
+    if (whole && !own && !this.hurry && level < CLOSE) make();
     if (own) own.seen = this.tick;
     if (whole) return true;
     if (!own) return false;
@@ -533,16 +608,16 @@ export class CanyonView {
   /** Put out the loose rocks round here: all of them close by, and the big ones farther off. */
   _layRocks({ x, z }) {
     const T = this.terrain, close = this.lite ? 36 : 70, far = this.lite ? 70 : 170, m = Math.ceil(far / CELL), i0 = Math.floor(x / CELL), j0 = Math.floor(z / CELL);
-    const plain = this.lite ? 14 : 28; // past this, simpler shapes do
+    const plain = this.lite ? 8 : 18, plainer = this.lite ? 20 : 45; // past these, simpler shapes do
     this._start(Object.values(this.rocks));
     for (let j = j0 - m; j <= j0 + m; j++) {
       for (let i = i0 - m; i <= i0 + m; i++) {
         if (Math.hypot((i + 0.5) * CELL - x, (j + 0.5) * CELL - z) > far) continue;
         for (const r of T.rocks(i, j)) {
           const d = Math.hypot(r.at[0] - x, r.at[2] - z);
-          if (d > (r.size > 0.55 ? far : close)) continue;
-          const simple = d > plain, name = simple ? `${r.name} far` : r.name;
-          const s = (this.rocks[name] ??= this._many(simple ? simpler(T._shape(r.name)) : T._shape(r.name), simple ? 400 : 60, this.stoneMaterial, { foot: 2 }));
+          if (d > (r.size > 0.55 ? far : r.size > 0.35 ? close : close * 0.6)) continue;
+          const look = Math.min(1, r.size / 0.8), cells = d > plainer * look ? 4 : d > plain * look ? 6 : 0, name = `${r.name} ${cells}`;
+          const s = (this.rocks[name] ??= this._many(cells ? simpler(T._shape(r.name), cells) : T._shape(r.name), cells ? 400 : 120, this.stoneMaterial, { foot: 2 }));
           if (s.n >= s.most) continue;
           s.mesh.setMatrixAt(s.n, r.matrix);
           s.numbers.foot.setXY(s.n++, r.at[1], 0.85 + 0.35 * ((r.seed * 0.618) % 1));
@@ -730,6 +805,7 @@ export class CanyonView {
   ease() {
     this.split = Math.max(1, this.split * 0.85);
     this.shared.uSplit.value = this.split;
+    this.shared.uSharp.value = this._sharp();
   }
 
   kick(...args) {

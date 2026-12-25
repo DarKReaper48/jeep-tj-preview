@@ -19,12 +19,26 @@ The trail up Pritchett Canyon near Moab, Utah, to scale: 6.97 km along the drivi
 Close to the driving line the ground is on a 0.5 m grid made from the laser points themselves.
 
 **By eye:** rock beds up to about a hand thick between the measured points, roughness, loose rocks, small scrub, the kind and colour
-of each tree, the stains on the walls and the colours of the skyline. The survey can't see undercut ledges, so faces lean back a little,
-and the real rocks on the climbs move from year to year.
+of each tree, the stains on the walls and the colours of the skyline. The real rocks on the climbs move from year to year.
 
-**Obstacle names:** no source gives their positions. They were placed by matching the order and descriptions in trail guides with the
-shape of the ground. The guides disagree on some of the order. "Two-step climb" is not a real name: it is a step after Rock Pile that
-none of the guides name for certain.
+## The big obstacles
+
+Brickyard, Chewy Hill, The Tube, the Hot Tub, Rocker Knocker, the Staircase, Axle Hill, Rock Pile and Yellow Hill have ground of their
+own, every 0.125 m, made from the same laser points (`sharp.png`).
+
+- **Measured:** where the ledges run and how high they are. The points show near-vertical faces of 1 to 2.5 m that the 0.5 m grid had
+  rounded off.
+- **By eye, after about 40 trail photographs:** how sharp the edges are, the thinner beds, cracks and scallops, how far a ledge is cut
+  away below (up to half a metre, drawn only: the tires feel it from above), the yellow rock, the rubber, and every boulder, slab and
+  stacked stone, their sizes included. The photographs were only looked at. None of them is in the app.
+- **Under the wheels** the ledges are worn down to about what the survey's 0.5 m grid says, and a little further at The Tube and Axle
+  Hill, so that self-driving gets up with the lockers on.
+
+**Names:** no source gives positions. Most were found by matching the skyline in labelled photographs with the skyline the survey gives
+along the trail, to within about half a degree: Brickyard, Chewy Hill, The Tube, Hot Tub, Rocker Knocker, Axle Hill and Rock Pile. The
+match for Yellow Hill is weak, and the Staircase is placed only by the order in the guides and a step in the ground. Two obstacles go by
+other names in the reports from 2005 to 2007 ("Which Way" for Chewy Hill, "Suicide Hill" for Axle Hill): that they are the same places
+is worked out from where they are. Sources disagree about Rock Pile: 8 feet high in some guides, about 6 in others.
 
 ## Files
 
@@ -34,10 +48,12 @@ Pictures of heights are 16-bit PNG. `js/canyon.js` reads them all and is what th
 | File | What it holds |
 | --- | --- |
 | `near.png` | Heights every 0.5 m within 26 m of the driving line, in centimetres, packed as tiles of 32 m |
+| `sharp.png` | Heights every 0.125 m at the big obstacles, in steps of 3 mm above a base for each tile of 8 m |
+| `stain.webp` | The same tiles every 0.25 m, three side by side: tire rubber, yellow rock, and how far ledges are cut away below. Only for looks |
 | `mid.png` | Heights every 2 m within 330 m, in centimetres, as tiles of 128 m |
 | `wide.png` | Heights every 8 m over 6.1 km, in steps of 4 cm |
 | `far.png` | The land beyond, out to 37 km |
-| `map.json` | Where the tiles go, the driving line, and how far along it each obstacle is, in metres |
+| `map.json` | Where the tiles go, the driving line, how far along it each obstacle is, in metres, and the rocks put down by hand (`stones`: shape, x, z, size, turn, tilt both ways, height, share of it in the ground) |
 | `plants.json` | Trees and shrubs: place and height, each as the difference from the one before |
 | `colour.webp`, `light.webp` | Colour of the land, and how much open sky and green there is |
 | `shade.webp` | How brightly the ground near the trail sent the laser back. It shows the wheel tracks, and is only for looks |

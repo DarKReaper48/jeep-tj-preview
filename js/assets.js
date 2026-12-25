@@ -145,9 +145,10 @@ export async function loadDrum() {
   return { colour: finish(new THREE.DataTexture(a, w, n), { colour: true }), normal: finish(new THREE.DataTexture(complete(b), n, n)), shape: shapes?.drum ?? null };
 }
 
-/** Named meshes from a .glb, as plain geometries in metres. */
-async function loadShapes(url) {
-  const { scene } = await new GLTFLoader().loadAsync(url);
+const loadShapes = async (url) => readShapes(await new GLTFLoader().loadAsync(url));
+
+/** Named meshes from an opened .glb, as plain geometries in metres. */
+export function readShapes({ scene }) {
   const shapes = {};
   scene.updateMatrixWorld(true);
   scene.traverse((o) => {

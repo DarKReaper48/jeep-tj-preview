@@ -67,9 +67,20 @@ export class TrailMap {
       if (last && Math.hypot(x - last.spots[0].x, y - last.spots[0].y) < 2 * PIN) last.spots.push(spot);
       else this.pins.push({ spots: [spot] });
     });
-    for (const pin of this.pins) {
+    const place = (pin) => {
       const { spots } = pin, mean = (k) => spots.reduce((sum, s) => sum + s[k], 0) / spots.length;
-      Object.assign(pin, { x: mean('x'), y: mean('y') });
+      return Object.assign(pin, { x: mean('x'), y: mean('y'), text: spots.length > 1 ? `${spots[0].number}\u2013${spots.at(-1).number}` : `${spots[0].number}` });
+    };
+    this.pins.forEach(place);
+    // A shared pin is wider, and may reach over the next one. Then those two share one as well.
+    const half = ({ text }) => Math.max(PIN, 3.6 * text.length + 5);
+    for (let i = 1; i < this.pins.length; i++) {
+      const a = this.pins[i - 1], b = this.pins[i];
+      if (Math.abs(a.x - b.x) > half(a) + half(b) || Math.abs(a.y - b.y) > 2 * PIN) continue;
+      a.spots.push(...b.spots);
+      place(a);
+      this.pins.splice(i, 1);
+      i = 0;
     }
   }
 
@@ -107,9 +118,9 @@ export class TrailMap {
       g.fillText(text, x, y + 0.5);
     };
     let chosen = null;
-    for (const { x, y, spots } of pins) {
+    for (const { x, y, text, spots } of pins) {
       chosen ??= spots.find((s) => s.key === picked) ?? null;
-      pin(x, y, spots.length > 1 ? `${spots[0].number}\u2013${spots.at(-1).number}` : `${spots[0].number}`, false);
+      pin(x, y, text, false);
     }
     // The Jeep: an arrow the colour of the real one.
     const [x, y] = this._at([sim.pos[0], sim.pos[2]]);
