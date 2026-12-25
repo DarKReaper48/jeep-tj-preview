@@ -12,6 +12,16 @@ export const OPEN = { x: 48, z: 37 };
 /** Ground around the Jeep covered by its own soft shadow, in the model frame. */
 const PATCH = { x: 1.35, w: 3.6, h: 2.5 };
 
+const replaceOnce = (text, from, to) => {
+  if (!text.includes(from)) throw new Error(`Shader text not found: ${from.slice(0, 60)}`);
+  return text.replace(from, () => to);
+};
+
+// The filmic curve turns whatever is dark and in the shade plain black: tires, the frame, black trim. This lifts
+// its low end the way a camera's shadow setting does, and leaves the rest of the curve as it is.
+THREE.ShaderChunk.tonemapping_pars_fragment = replaceOnce(THREE.ShaderChunk.tonemapping_pars_fragment,
+  'vec3 a = v * ( v + 0.0245786 ) - 0.000090537;', 'vec3 a = v * ( v + 0.0245786 + 0.08 * exp( - 22.0 * v ) );');
+
 // Softer, cheaper shadows than the built-in filters: a spiral of samples, turned a little for every pixel.
 // A negative radius asks for a real sun's shadow, sharp where it starts and softer the farther it falls.
 THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
@@ -38,6 +48,22 @@ THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fra
     shadow /= float(SHADOW_TAPS);
   #elif defined( SHADOWMAP_TYPE_PCF_SOFT )`);
 
+/** GLSL: how much of the sun gets past what is in a far shadow map. Smoother where the pixels to spare are, so leaves don't fall as squares. */
+const LIT = `
+float lit(highp sampler2DShadow map, vec3 q, float t) {
+#if SHADOW_TAPS > 6
+  float s = 0.0;
+  for (int k = 0; k < 9; k++) {
+    vec2 o = vec2(k % 3, k / 3) - 1.0;
+    s += (2.0 - abs(o.x)) * (2.0 - abs(o.y)) * texture(map, q + vec3(o * 1.5 * t, 0.0));
+  }
+  return s / 16.0;
+#else
+  return 0.25 * (texture(map, q + vec3(-0.6 * t, -1.1 * t, 0.0)) + texture(map, q + vec3(1.1 * t, -0.6 * t, 0.0))
+    + texture(map, q + vec3(-1.1 * t, 0.6 * t, 0.0)) + texture(map, q + vec3(0.6 * t, 1.1 * t, 0.0)));
+#endif
+}`;
+
 const HILLTOP = `
 varying vec3 vWorld;
 uniform vec3 uSH[9], uHaze;
@@ -45,6 +71,7 @@ uniform highp sampler2DShadow uFar;
 uniform mat4 uFarMatrix;
 uniform float uFarTexel;
 uniform sampler2D uOpen;
+${LIT}
 vec3 softLight(vec3 n) { return max(shGetIrradianceAt(n, uSH), vec3(0.0)); }
 /** Sun reaching a point facing n, from the shadow map of the whole hilltop. */
 float farSun(vec3 p, vec3 n) {
@@ -52,10 +79,7 @@ float farSun(vec3 p, vec3 n) {
   vec2 e = abs(q.xy - 0.5) * 2.0;
   float out_ = smoothstep(0.9, 0.99, max(e.x, e.y));
   if (out_ >= 1.0 || q.z > 1.0) return 1.0;
-  float t = uFarTexel;
-  float s = texture(uFar, q + vec3(-0.6 * t, -1.1 * t, 0.0)) + texture(uFar, q + vec3(1.1 * t, -0.6 * t, 0.0))
-    + texture(uFar, q + vec3(-1.1 * t, 0.6 * t, 0.0)) + texture(uFar, q + vec3(0.6 * t, 1.1 * t, 0.0));
-  return mix(s * 0.25, 1.0, out_);
+  return mix(lit(uFar, q, uFarTexel), 1.0, out_);
 }
 /** Share of the sky that can be seen from the ground here. */
 float openGround(vec3 p) {
@@ -71,11 +95,8 @@ uniform highp sampler2DShadow uFar, uMiddle, uWide;
 uniform mat4 uFarMatrix, uMiddleMatrix, uWideMatrix;
 uniform vec3 uFarTexel;
 uniform sampler2D uOpen;
+${LIT}
 vec3 softLight(vec3 n) { return max(shGetIrradianceAt(n, uSH), vec3(0.0)); }
-float lit(highp sampler2DShadow map, vec3 q, float t) {
-  return 0.25 * (texture(map, q + vec3(-0.6 * t, -1.1 * t, 0.0)) + texture(map, q + vec3(1.1 * t, -0.6 * t, 0.0))
-    + texture(map, q + vec3(-1.1 * t, 0.6 * t, 0.0)) + texture(map, q + vec3(0.6 * t, 1.1 * t, 0.0)));
-}
 float edgeOf(vec3 q) { vec2 e = abs(q.xy - 0.5) * 2.0; return max(e.x, e.y); }
 /** Sun reaching a point facing n: a sharp map around the Jeep, a coarser one round that, then the whole canyon. */
 float farSun(vec3 p, vec3 n) {
@@ -132,14 +153,14 @@ vec3 bounced(float open, vec3 c) {
   return max(vec3(open), ((open * a + b) * open + d) * open) * mix(vec3(1.25, 1.0, 0.72), vec3(1.0), open);
 }`;
 
-const replaceOnce = (text, from, to) => {
-  if (!text.includes(from)) throw new Error(`Shader text not found: ${from.slice(0, 60)}`);
-  return text.replace(from, () => to);
-};
-
-/** The sun's part of three's light loop, also dimmed by the shadows of the hilltop. */
+/**
+ * three's light loop, with the sun also dimmed by the shadows of the hilltop. Headlights stay off whatever is outside
+ * their picture, and rock right in front of them isn't bleached white.
+ */
+const LIGHTS = replaceOnce(THREE.ShaderChunk.lights_fragment_begin, 'inSpotLightMap ? directLight.color * spotColor.rgb : directLight.color;',
+  'inSpotLightMap ? directLight.color * spotColor.rgb : vec3( 0.0 ); directLight.color /= 1.0 + 0.03 * directLight.color.r;');
 const SUNLIGHT = replaceOnce(
-  replaceOnce(THREE.ShaderChunk.lights_fragment_begin, 'getDirectionalLightInfo( directionalLight, directLight );', `getDirectionalLightInfo( directionalLight, directLight );
+  replaceOnce(LIGHTS, 'getDirectionalLightInfo( directionalLight, directLight );', `getDirectionalLightInfo( directionalLight, directLight );
     if (directLight.visible) directLight.color *= farSun(vWorld, inverseTransformDirection(nonPerturbedNormal, viewMatrix));`),
   `vDirectionalShadowCoord[ i ] ) : 1.0;
 		#endif`, `vDirectionalShadowCoord[ i ] ) : 1.0;
@@ -222,6 +243,9 @@ export class Outdoors {
       f = replaceOnce(f, '#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${normal}`);
       f = replaceOnce(f, '#include <lights_fragment_begin>', `vec3 sunHere = vec3(0.0), sunFrom = vec3(0.0); float sky = openSky(vWorld)${open ? ` * ${open}` : ''};\n${SUNLIGHT}`);
       if (standard) {
+        // In the canyon the Jeep takes the same soft light as the ground it stands on. The reflections alone hold half of it.
+        if (this.wide) f = replaceOnce(f, '#include <lights_fragment_maps>', `#include <lights_fragment_maps>
+          iblIrradiance = softLight(inverseTransformDirection(normal, viewMatrix)) + uBounce * (1.0 - openGround(vWorld));`);
         f = replaceOnce(f, '#include <aomap_fragment>', `
           reflectedLight.indirectDiffuse *= ${own ? 'bounced(sky, material.diffuseColor)' : 'sky'};
           float mirrored = computeSpecularOcclusion(saturate(dot(geometryNormal, geometryViewDir)), sky, material.roughness);

@@ -73,19 +73,22 @@ export class Jeep {
   _headlights() {
     this.beams = [];
     this.glows = [];
+    const nose = this.pieces.reduce((x, p) => (/^(body|hood)$/.test(p.owner) ? Math.min(x, p.box.min.x) : x), Infinity);
     const at = this.lampAt, middle = at.reduce((s, p) => s.add(p), new THREE.Vector3()).divideScalar(at.length || 1);
     for (const p of this.lite ? [middle.setZ(0)] : at.length ? at : [middle]) {
-      const beam = new THREE.SpotLight(0xffe2bd, 0, 70, 0.62, 0.35, 2);
+      const beam = new THREE.SpotLight(0xffe2bd, 0, 70, SWEEP, 1, FADE);
       beam.map = beamTexture();
       beam.castShadow = true;
       beam.position.copy(p).setX(p.x - 0.1);
       beam.target.position.copy(p).setX(p.x - 10);
       const s = beam.shadow;
-      s.mapSize.setScalar(this.lite ? 512 : 1024);
-      s.camera.near = 0.12;
-      s.bias = -0.0006;
-      s.normalBias = 0.02;
-      s.radius = this.lite ? 1.4 : 2;
+      s.mapSize.setScalar(this.lite ? 768 : 2048);
+      // Starts beyond the bumper. A lamp is as wide as a hand is long, so what stands right in front of it only
+      // dims the ground close by (see beamTexture) and draws no outline there.
+      s.camera.near = Math.max(0.12, beam.position.x - nose);
+      s.bias = -0.0005;
+      s.normalBias = 0.03;
+      s.radius = this.lite ? 1.6 : 3;
       s.autoUpdate = false;
       this.beams.push(beam);
       this.object.add(beam, beam.target);
@@ -433,6 +436,14 @@ export class Jeep {
     this.object.matrixWorldNeedsUpdate = true;
   }
 
+  /** Has any piece moved by a millimetre or so since this last said yes? */
+  moved() {
+    const all = [this.object, ...this.pieces.map((p) => p.node)], was = (this._was ??= new Float32Array(all.length * 16).fill(NaN));
+    const moved = all.some(({ matrix }, i) => matrix.elements.some((v, k) => !(Math.abs(v - was[i * 16 + k]) < 0.0015)));
+    if (moved) all.forEach(({ matrix }, i) => was.set(matrix.elements, i * 16));
+    return moved;
+  }
+
   setXray(on) {
     this.xray = on;
     for (const p of this.pieces) {
@@ -456,7 +467,7 @@ export class Jeep {
     this._lit = head;
     this._dark = dark;
     for (const b of this.beams) {
-      b.intensity = head ? (40 + 5200 * dark) * HOT * (this.lite ? 1.6 : 1) : 0;
+      b.intensity = head ? (12 + 2000 * dark) * (this.lite ? 1.8 : 1) : 0;
       b.shadow.autoUpdate = head && dark > 0.02;
     }
     if (this.tail) this.tail.intensity = (brake ? 1.5 : head ? 0.22 : 0) * dark;
@@ -577,25 +588,31 @@ function between(a, b, p, q) {
   return m.setPosition(p.x - r.x, p.y - r.y, p.z - r.z);
 }
 
+const SWEEP = 0.96; // radians from the middle of a beam to its edge
+const FADE = 1.5; // light falls off a little slower than it really does, so near rock isn't bleached while far rock is dark
 let beamMap;
-const HOT = 1.45; // the most the parts of a beam add up to, so that no spot in it runs past what a texture holds
-/** What a headlight throws on a wall: a bright middle, a wide spread below it and little above. */
+/**
+ * What a headlight throws on a wall: a bright middle, a wide spread below it and little above. It has faded away
+ * before the edge of the picture on every side, so the ground shows no outline of the beam.
+ */
 function beamTexture() {
   if (beamMap) return beamMap;
-  const n = 256, data = new Uint8Array(n * n * 4), reach = Math.tan(0.62), bump = (x, w) => Math.exp(-((x / w) ** 2));
+  const n = 256, data = new Uint16Array(n * n * 4), reach = Math.tan(SWEEP), bump = (x, w) => Math.exp(-((x / w) ** 2));
+  const half = THREE.DataUtils.toHalfFloat, one = half(1);
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
-      const h = Math.atan((((i + 0.5) / n) * 2 - 1) * reach) * (180 / Math.PI), v = Math.atan((((j + 0.5) / n) * 2 - 1) * reach) * (180 / Math.PI);
+      const x = ((i + 0.5) / n) * 2 - 1, y = ((j + 0.5) / n) * 2 - 1;
+      const h = Math.atan(x * reach) * (180 / Math.PI), v = Math.atan(y * reach) * (180 / Math.PI);
       // The cut-off at the top steps up a little on the passenger side, and the ribbed lens leaves faint stripes.
-      const cut = 1 / (1 + Math.exp((v - 0.4 - 1.1 / (1 + Math.exp(-h * 1.2))) * 2.2));
+      const cut = 1 / (1 + Math.exp((v - 0.4 - 1.1 / (1 + Math.exp(-h * 1.2))) * 1.6));
       const stripes = 1 + 0.07 * Math.sin(h * 2.1) + 0.05 * Math.sin(h * 5.3 + 1);
-      const spot = bump(h - 0.8, 6) * bump(v + 1.8, 2.1), spread = 0.3 * bump(h, 17) * bump(v + 3.4, 3.8), near = 0.06 * bump(h, 27) * bump(v + 11, 10);
-      const light = (((spot + spread + near) * stripes * cut + 0.006) / HOT) ** (1 / 2.2) * 255;
-      data.set([light, light, light, 255], (j * n + i) * 4);
+      const spot = bump(h - 0.8, 7) * bump(v + 1.8, 2.3), spread = 0.32 * bump(h, 20) * bump(v + 3.2, 4.2), near = 0.035 * bump(h, 27) * bump(v + 8, 11);
+      const rim = Math.max(0, 1 - Math.hypot(x, y)) ** 0.7;
+      const light = half(((spot + spread + near) * stripes * cut + 0.0015) * Math.min(1, rim * 1.6));
+      data.set([light, light, light, one], (j * n + i) * 4);
     }
   }
-  beamMap = new THREE.DataTexture(data, n, n);
-  beamMap.colorSpace = THREE.SRGBColorSpace;
+  beamMap = new THREE.DataTexture(data, n, n, THREE.RGBAFormat, THREE.HalfFloatType);
   beamMap.magFilter = beamMap.minFilter = THREE.LinearFilter;
   beamMap.needsUpdate = true;
   return beamMap;

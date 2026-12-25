@@ -8,7 +8,8 @@ import { Terrain } from './terrain.js';
 
 /**
  * `credit` names whose work it is made from, as text and [text, address] pairs.
- * `hour` is when a visit starts, `drive` the two names of the self-driving button and `places` the "Go to" menu.
+ * `hour` is when a visit starts, `auto` what Auto drive does here, `places` the waypoints and `map` the colours of
+ * the ground on the map, in sun and in shade.
  * `open` gets the renderer, whether to save on detail, the rocks and plants both trails share (on their way),
  * and `count` to report each part as it arrives. `parts` is how many of those there are.
  */
@@ -18,7 +19,8 @@ export const TRAILS = {
     about: 'The Jeep on a dusty hilltop trail.',
     credit: ['A made-up loop. Its ground, rocks, plants and sky are scans and photographs from ', ['Poly Haven', 'https://polyhaven.com'], '.'],
     hour: 16.55,
-    drive: ['Take a lap', 'Stop the lap'],
+    auto: 'Drives around the loop until you take over.',
+    map: [[238, 212, 172], [104, 78, 52]],
     places: { start: 'Starting boulder', rocks: 'Rock garden', logs: 'Logs', humps: 'Offset humps', hill: 'Hill climb', ramp: 'Flex ramp', yard: 'Gravel yard' },
     parts: 5,
     async open(renderer, { lite, rocks, plants, count }) {
@@ -37,7 +39,8 @@ export const TRAILS = {
       '. Small rock beds, loose rocks and wall colours are shaped by eye.',
     ],
     hour: 10.6,
-    drive: ['Drive the trail', 'Stop driving'],
+    auto: 'Drives up the canyon from where the Jeep is, until you take over.',
+    map: [[246, 203, 166], [112, 56, 38]],
     places: {
       start: 'Canyon mouth', ledges: 'Ledges', brickyard: 'Brickyard', chewy: 'Chewy Hill', rocker: 'Rocker Knocker', axle: 'Axle Hill', rockpile: 'Rock Pile',
       shelf: 'Two-step climb', yellow: 'Yellow Hill', top: 'Top of the canyon',

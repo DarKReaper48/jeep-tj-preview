@@ -24,6 +24,12 @@ const mul = (m, v) => [
   m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
   m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
 ];
+/** Straight down and forward in the plane of a wheel whose hub points along `a`, a unit vector to the left. */
+const inPlane = (a) => {
+  const inv = 1 / Math.sqrt(Math.max(1e-6, 1 - a[1] * a[1]));
+  const down = [a[1] * a[0] * inv, (a[1] * a[1] - 1) * inv, a[1] * a[2] * inv];
+  return [down, cross(down, a)];
+};
 const mulT = (m, v) => [
   m[0] * v[0] + m[3] * v[1] + m[6] * v[2],
   m[1] * v[0] + m[4] * v[1] + m[7] * v[2],
@@ -251,6 +257,7 @@ export class VehicleSim {
     this.lowRange = true;
     this.lockers = false;
     this.steer = 0;
+    this.held = null; // how the front wheels were before `turnWheels`
     this.external = []; // {point, force} in world space, from props, cleared every step
     this.impact = 0;
     this.time = 0;
@@ -286,6 +293,7 @@ export class VehicleSim {
 
   /** Set the Jeep down at x, z facing `heading` (radians; 0 faces -X), `drop` metres up. */
   place(x, z, heading = 0, drop = 0.02) {
+    this.letGo();
     const c = Math.cos(heading), s = Math.sin(heading);
     // Fit a plane through the ground under the four wheels.
     const under = this.wheels.map((w) => {
@@ -395,6 +403,35 @@ export class VehicleSim {
     }
   }
 
+  /**
+   * Turn the front wheels where they stand, with time stopped. Their tires settle on the ground they turn onto.
+   * Everything else stays as it is, and `letGo` puts the wheels and tires back exactly as they were.
+   */
+  turnWheels(steer) {
+    if (Math.abs(steer - this.steer) < 1e-6) return;
+    const front = this.wheels.filter((w) => w.front);
+    this.held ??= { steer: this.steer, wheels: front.map((w) => [w, w.tire, [...w.centre]]) };
+    this.steer = steer;
+    this.aimWheels();
+    for (const w of front) {
+      const { centre, axis } = this.wheelPose(w), C = this.toWorld(centre), a = mul(this.R, axis), tire = new Tire(w.radius);
+      const [down, ahead] = inPlane(a);
+      let touching;
+      for (let k = 0; k < 6; k++) touching = tire.feel(this.world, C, a, down, ahead); // spokes take turns to look
+      if (touching) tire.settle(60);
+      w.tire = tire;
+      w.centre = C;
+    }
+  }
+
+  letGo() {
+    if (!this.held) return;
+    this.steer = this.held.steer;
+    for (const [w, tire, centre] of this.held.wheels) Object.assign(w, { tire, centre });
+    this.held = null;
+    this.aimWheels();
+  }
+
   /** Wheel centre and hub axis in the body frame, with the steering applied. */
   wheelPose(w) {
     let r = w.r0;
@@ -414,9 +451,7 @@ export class VehicleSim {
     const { world, air } = this, { tire, F, M } = w;
     F[0] = F[1] = F[2] = M[0] = M[1] = M[2] = 0;
     w.load = 0;
-    const inv = 1 / Math.sqrt(Math.max(1e-6, 1 - a[1] * a[1]));
-    const d0 = [a[1] * a[0] * inv, (a[1] * a[1] - 1) * inv, a[1] * a[2] * inv]; // down, in the wheel plane
-    const e0 = cross(d0, a); // forward, in the wheel plane
+    const [d0, e0] = inPlane(a);
     const touching = tire.feel(world, C, a, d0, e0);
     if (touching) tire.settle();
     const hits = this._hits || (this._hits = []);
