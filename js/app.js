@@ -617,7 +617,7 @@ class App {
   // ---------------------------------------------------------------- frame
 
   frame(now) {
-    const real = Math.min(0.5, (now - this.last) / 1000);
+    const began = performance.now(), real = Math.min(0.5, (now - this.last) / 1000);
     this.last = now;
     this.tick++;
     const dt = Math.min(real, 1 / 15);
@@ -659,7 +659,7 @@ class App {
     if (!driving) this._angles(pose);
     this.renderer.shadowMap.needsUpdate = !phone || this.tick % 2 === 0;
     this.renderer.render(this.scene, rig.camera);
-    this._pace(real);
+    this._pace(real, began);
   }
 
   /** What the Flex and Steer sliders have done, in degrees. */
@@ -739,13 +739,25 @@ class App {
     this.jeep.setLamps({ head: this.on.lights, brake, dark: this.daylight.dark });
   }
 
-  /** Give up some sharpness, and some grass, if frames are taking too long. */
-  _pace(real) {
+  /** Give up some sharpness, and some grass, if frames are taking too long to draw. */
+  _pace(real, began) {
+    if (this.timed) {
+      // Wait for the graphics card, to see how long a frame really takes.
+      const gl = this.renderer.getContext();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      if (this.timed.push(performance.now() - began) < 4) return;
+      const took = this.timed.reduce((sum, ms) => sum + ms, 0) / 4000;
+      this.timed = null;
+      if (took > this.slow * 0.6) this._ease(); // otherwise the browser or the screen is what holds the pace down
+      return;
+    }
     if (real > 0.25) return; // a pause, not a slow frame
     this.slow = (this.slow ?? 0.016) * 0.96 + real * 0.04;
-    if (this.tick % 45 || this.tick < 90) return;
+    if (this.tick % 45 === 0 && this.tick >= 90 && this.slow > 0.026) this.timed = [];
+  }
+
+  _ease() {
     const least = phone ? 0.8 : 0.75;
-    if (this.slow < 0.026) return;
     if (this.scale > least) {
       this.scale = Math.max(least, this.scale * 0.82);
       this._resize();
