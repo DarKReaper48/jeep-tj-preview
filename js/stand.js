@@ -46,7 +46,7 @@ export class Stand {
     this.jeep.wheels.forEach((w, i) => (w.angle = sim.wheels[i].angle));
     // The tires round out again as their weight comes off.
     this.squashed = sim.wheels.map(({ tire, centre }) => ({ depth: tire.depth.slice(), shift: [...tire.shift], middle: tire.middle, y: centre[1] }));
-    this.now = { flex: 0, turn: 0 };
+    this.now = { flex: 0, turn: this.turn };
     this.held = true;
     this._start(this._read(sim), { q, at, axles: null, steer: null });
   }

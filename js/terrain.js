@@ -172,6 +172,11 @@ export class Terrain {
     return p[1] < -7;
   }
 
+  /** Height for the map in the Navigate menu: rocks and all. */
+  survey(x, z) {
+    return this.heightAt(x, z);
+  }
+
   /** Smooth ground only. Matches the drawn triangles. */
   ground(x, z) {
     const i = square(XS, HALF_X, x), j = square(ZS, HALF_Z, z);

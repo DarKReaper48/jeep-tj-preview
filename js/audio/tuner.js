@@ -36,7 +36,6 @@ export class Tuner {
     sound.clips.onChange = (slot) => this.clips.get(slot.id).sync();
     this.select('Engine');
     this.apply();
-    $('tune').addEventListener('click', () => this.toggle());
     $('closeTune').addEventListener('click', () => this.toggle(false));
     $('compareTune').addEventListener('click', () => {
       this.compare = !this.compare;
@@ -106,7 +105,7 @@ export class Tuner {
   toggle(open = this.panel.hidden) {
     if (open && $('tune').disabled) return;
     if (!open && !this.panel.hidden) {
-      if (this.panel.contains(document.activeElement)) $('tune').focus({ preventScroll: true });
+      if (this.panel.contains(document.activeElement)) $('settings').focus({ preventScroll: true });
       this.compare = false;
       this.apply();
     }

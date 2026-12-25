@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Jeep TJ preview</title>
-<meta name="claude:search" content="Drivable three.js preview of the Jeep TJ v2 model from Autodesk Fusion. Real geometry, link suspension physics, opening doors, hood and rear gate, X-ray, exploded view and part names with sizes. New Fusion exports can be swapped in from the model panel.">
+<meta name="claude:search" content="Drivable three.js preview of the Jeep TJ v2 model from Autodesk Fusion. Real geometry and link suspension physics on two trails, with a map and auto drive, and a photo mode with any time of day, X-ray, an exploded view and part names with sizes. New Fusion exports can be swapped in from the model panel.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -22,73 +22,97 @@
 <main id="app" data-mode="drive">
   <canvas id="view" aria-label="The Jeep on a dusty hilltop trail. Drag to look around, tap a door or the hood to open it."></canvas>
 
-  <header id="title">
-    <h1>Jeep TJ</h1>
-    <button id="model" type="button" aria-haspopup="dialog"><span id="version">Fusion model</span></button>
+  <h1 class="sr">Jeep TJ</h1>
+  <header id="topbar">
+    <div class="driving">
+      <button type="button" id="navigate" aria-expanded="false" aria-controls="nav" title="Shortcut: N">
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M17.6 2.4 11.4 17.9l-2-7.3-7.3-2Z"/></svg>
+        Navigate
+      </button>
+      <section id="nav" class="menu" aria-label="Navigate" hidden>
+        <div class="chart">
+          <h2>Map</h2>
+          <div id="trails" class="either" role="group" aria-label="Map"></div>
+          <div id="switch" aria-live="polite" hidden>
+            <p id="switchTo"></p>
+            <div class="row"><button type="button" id="go" class="main"></button><button type="button" id="stay">Stay here</button></div>
+          </div>
+          <canvas id="chart" aria-hidden="true"></canvas>
+        </div>
+        <div>
+          <h2>Auto drive</h2>
+          <button type="button" id="auto" class="main" title="Shortcut: T">Start auto drive</button>
+          <p id="autoAbout"></p>
+          <h2>Waypoints</h2>
+          <div id="waypoints" role="group" aria-label="Waypoints"></div>
+        </div>
+      </section>
+      <button type="button" id="stopAuto" title="Shortcut: T" hidden>Stop auto drive</button>
+    </div>
+    <div class="driving">
+      <button type="button" id="camera" title="Shortcut: C"><span>View: </span><b>Chase</b></button>
+      <button type="button" id="photo" title="Shortcut: P">Photo<span> mode</span></button>
+      <button type="button" id="settings" class="icon" aria-expanded="false" aria-controls="setup" aria-label="Settings" title="Settings">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10.2 3h3.6l.5 2.6 1.9 1.1 2.5-.9 1.8 3.1-2 1.8v2.6l2 1.8-1.8 3.1-2.5-.9-1.9 1.1-.5 2.6h-3.6l-.5-2.6-1.9-1.1-2.5.9-1.8-3.1 2-1.8v-2.6l-2-1.8 1.8-3.1 2.5.9 1.9-1.1Z"/><circle cx="12" cy="12" r="2.9"/>
+        </svg>
+      </button>
+      <section id="setup" class="menu" aria-label="Settings" hidden>
+        <div>
+          <h2><label for="psi">Tire pressure</label> <output id="psiNow" for="psi"></output></h2>
+          <input id="psi" type="range" min="5" max="35" step="1">
+          <button type="button" id="drop" title="Shortcut: F">Drop test</button>
+        </div>
+        <div>
+          <h2><label for="volume">Sound</label></h2>
+          <div class="sound">
+            <button type="button" id="mute" class="icon" aria-label="Mute" aria-pressed="false" title="Mute (M)">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 9h4l5-4v14l-5-4H3Z" fill="currentColor"/>
+                <path class="waves" d="M16 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>
+                <path class="muted" d="m16 9 6 6m0-6-6 6"/>
+              </svg>
+            </button>
+            <input id="volume" type="range" min="0" max="100" step="1">
+          </div>
+          <button type="button" id="tune" aria-controls="tuner" aria-expanded="false" title="Shortcut: U">Tune the sounds</button>
+        </div>
+        <div>
+          <h2>Jeep model</h2>
+          <button type="button" id="model" aria-haspopup="dialog"><span id="version">Fusion model</span></button>
+        </div>
+        <div class="keyboard">
+          <h2>Keyboard</h2>
+          <dl>
+            <div><dt><kbd>N</kbd></dt><dd>Navigate</dd></div>
+            <div><dt><kbd>P</kbd></dt><dd>Photo mode</dd></div>
+            <div><dt><kbd>C</kbd></dt><dd>Change view</dd></div>
+            <div><dt><kbd>T</kbd></dt><dd>Auto drive</dd></div>
+            <div><dt><kbd>I</kbd></dt><dd>Engine</dd></div>
+            <div><dt><kbd>L</kbd></dt><dd>Lights</dd></div>
+            <div><dt><kbd>X</kbd></dt><dd>X-ray</dd></div>
+            <div><dt><kbd>M</kbd></dt><dd>Mute</dd></div>
+            <div><dt><kbd>F</kbd></dt><dd>Drop test</dd></div>
+            <div><dt><kbd>R</kbd></dt><dd>Start over</dd></div>
+            <div class="long"><dt><kbd>Space</kbd></dt><dd>Hold the brakes</dd></div>
+          </dl>
+        </div>
+      </section>
+    </div>
+    <div class="shooting">
+      <button type="button" id="back" title="Shortcut: P">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.5 4.5 8l5.5 5.5"/></svg>
+        Drive
+      </button>
+    </div>
+    <div class="shooting">
+      <button type="button" id="lift" aria-pressed="false" title="Lift the Jeep to look underneath and take it apart">Inspect</button>
+      <button type="button" id="shoot" class="main">Save picture</button>
+    </div>
   </header>
 
-  <div id="clock" role="group" aria-label="Time of day and sound">
-    <button type="button" id="play" aria-pressed="false" aria-label="Play the day"><i></i></button>
-    <input id="hour" type="range" min="5" max="22" step="0.05" value="16.55" aria-label="Time of day">
-    <span id="time"></span>
-    <button type="button" id="mute" aria-label="Mute" aria-pressed="false" title="Mute (M)">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M3 9h4l5-4v14l-5-4H3Z" fill="currentColor"/>
-        <path class="waves" d="M16 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>
-        <path class="muted" d="m16 9 6 6m0-6-6 6"/>
-      </svg>
-    </button>
-    <input id="volume" type="range" min="0" max="100" step="1" aria-label="Master volume" title="Master volume">
-    <button id="tune" type="button" aria-label="Tune audio" aria-controls="tuner" aria-expanded="false" title="Tune audio (U)">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-        <path d="M4 6h6m5 0h5M4 12h2m5 0h9M4 18h9m5 0h2"/>
-        <circle cx="12.5" cy="6" r="2.3"/><circle cx="8.5" cy="12" r="2.3"/><circle cx="15.5" cy="18" r="2.3"/>
-      </svg>
-      <span>Tune</span>
-    </button>
-  </div>
-
-  <fieldset id="mode">
-    <legend class="sr">Mode</legend>
-    <label><input type="radio" name="mode" value="drive" checked><span>Drive</span></label>
-    <label><input type="radio" name="mode" value="inspect"><span>Inspect</span></label>
-  </fieldset>
-
-  <div id="parts" class="keys" role="group" aria-label="Jeep">
-    <button type="button" id="ignition" title="Ignition (I)">Start engine</button>
-    <button type="button" data-toggle="hood" aria-pressed="false">Hood</button>
-    <button type="button" data-toggle="doors" aria-pressed="false">Doors</button>
-    <button type="button" data-toggle="gate" aria-pressed="false">Rear gate</button>
-    <button type="button" data-toggle="top" aria-pressed="false">Hardtop off</button>
-    <button type="button" data-toggle="xray" title="Shortcut: X" aria-pressed="false">X-ray</button>
-    <button type="button" data-toggle="lights" title="Shortcut: L" aria-pressed="false">Lights</button>
-    <button type="button" data-toggle="night" aria-pressed="false">Night</button>
-  </div>
-
-  <div id="driving" class="keys" role="group" aria-label="Driving">
-    <label class="pick"><span class="sr">Trail</span><select id="trail"></select></label>
-    <button type="button" id="lap" class="main" title="Shortcut: T" aria-pressed="false">Take a lap</button>
-    <button type="button" id="drop" title="Shortcut: F">Drop test</button>
-    <button type="button" data-toggle="low" aria-pressed="true">4-Lo</button>
-    <button type="button" data-toggle="lockers" aria-pressed="false">Lockers</button>
-    <label class="psi"><span>Tires <b id="psiNow"></b></span><input id="psi" type="range" min="5" max="35" step="1" aria-label="Tire pressure"></label>
-    <button type="button" id="camera" title="Shortcut: C">Camera: <b>Chase</b></button>
-    <label class="pick"><span class="sr">Go to</span><select id="goto"></select></label>
-    <button type="button" id="reset" title="Shortcut: R">Reset</button>
-  </div>
-
-  <section id="gauges" aria-label="Gauges">
-    <div class="speed"><b data-g="speed">0</b><span>km/h</span></div>
-    <div><i class="shape rear"><i data-g="rollShape"></i></i><p><b data-g="roll">0°</b> <span>Roll</span></p></div>
-    <div><i class="shape side"><i data-g="pitchShape"></i></i><p><b data-g="pitch">0°</b> <span>Pitch</span></p></div>
-    <div class="flexes">
-      <div><i class="axle"><i data-g="frontAxle"></i></i><p><b data-g="frontFlex">0°</b> <span>Front</span></p></div>
-      <div><i class="axle"><i data-g="rearAxle"></i></i><p><b data-g="rearFlex">0°</b> <span>Rear</span></p></div>
-    </div>
-  </section>
-
   <section id="inspect" aria-label="Inspect">
-    <p id="ask">Tap a part for its name and size. Hold W to rev.</p>
+    <p id="ask">Tap a part for its name and size.<span class="keyed"> Hold W to rev.</span></p>
     <div id="part" hidden>
       <h2 id="partName"></h2>
       <p id="partSize"></p>
@@ -98,8 +122,48 @@
     <button type="button" id="showAll" hidden>Show hidden parts</button>
     <label class="slide"><span>Explode</span><input id="explode" type="range" min="0" max="100" value="0"></label>
     <label class="slide"><span>Flex</span><input id="flex" type="range" min="-100" max="100" value="0"></label>
-    <label class="slide"><span>Steer</span><input id="turn" type="range" min="-100" max="100" value="0"></label>
     <p id="angles"></p>
+  </section>
+
+  <section id="dash" class="dash driving" aria-label="Dash">
+    <div id="switches" role="group" aria-label="Engine and axles">
+      <button type="button" id="ignition" title="Shortcut: I">Start engine</button>
+      <button type="button" data-toggle="low" aria-pressed="true" title="Low range">4-Lo</button>
+      <button type="button" data-toggle="lockers" aria-pressed="false" title="Lock both axles">Lockers</button>
+    </div>
+    <div id="gauges" role="group" aria-label="Gauges">
+      <div class="speed"><b data-g="speed">0</b><span>km/h</span></div>
+      <div><i class="shape rear"><i data-g="rollShape"></i></i><p><b data-g="roll">0°</b> <span>Roll</span></p></div>
+      <div><i class="shape side"><i data-g="pitchShape"></i></i><p><b data-g="pitch">0°</b> <span>Pitch</span></p></div>
+      <div class="flexes">
+        <div><i class="axle"><i data-g="frontAxle"></i></i><p><b data-g="frontFlex">0°</b> <span>Front</span></p></div>
+        <div><i class="axle"><i data-g="rearAxle"></i></i><p><b data-g="rearFlex">0°</b> <span>Rear</span></p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="studio" class="dash shooting" aria-label="Photo mode">
+    <div id="poses" role="group" aria-label="Jeep">
+      <button type="button" data-toggle="hood" aria-pressed="false">Hood</button>
+      <button type="button" data-toggle="doors" aria-pressed="false">Doors</button>
+      <button type="button" data-toggle="gate" aria-pressed="false">Rear gate</button>
+      <button type="button" data-toggle="top" aria-pressed="false">Top off</button>
+      <button type="button" data-toggle="lights" title="Shortcut: L" aria-pressed="false">Lights</button>
+      <button type="button" data-toggle="xray" title="Shortcut: X" aria-pressed="false">X-ray</button>
+    </div>
+    <div id="wheels">
+      <label for="turn">Steering</label>
+      <input id="turn" type="range" min="-100" max="100" value="0" title="Shortcuts: A and D">
+      <output id="turnNow" for="turn">Straight</output>
+    </div>
+    <div id="clock" role="group" aria-label="Time of day">
+      <button type="button" id="play" class="icon" aria-pressed="false" aria-label="Play the day"><i></i></button>
+      <input id="hour" type="range" min="5" max="22" step="0.05" value="16.55" aria-label="Time of day">
+      <span id="time"></span>
+      <button type="button" class="icon" data-toggle="night" aria-pressed="false" aria-label="Night" title="Night">
+        <svg width="19" height="19" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M16.9 12.6A7.4 7.4 0 0 1 7.4 3.1a7.4 7.4 0 1 0 9.5 9.5Z"/></svg>
+      </button>
+    </div>
   </section>
 
   <div id="steer" role="slider" aria-label="Steering" aria-valuemin="-1" aria-valuemax="1" aria-valuenow="0"><i></i></div>

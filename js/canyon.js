@@ -189,6 +189,11 @@ export class Canyon {
     return { x, z, heading: Math.atan2(b - z, x - a), metres };
   }
 
+  /** Height for the map in the Navigate menu, straight from the laser survey. */
+  survey(x, z) {
+    return this.mid.at(x, z);
+  }
+
   /** Off the map, or fallen through it. */
   lost(p) {
     return Math.max(Math.abs(p[0]), Math.abs(p[2])) > HALF - 60 || p[1] < this.near.at(p[0], p[2]) - 4;

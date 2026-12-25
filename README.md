@@ -8,13 +8,18 @@ A Jeep TJ modelled at full scale in Autodesk Fusion, that you can drive in the b
 
 - **Two trails:** a made-up hilltop loop, and the real Pritchett Canyon near Moab, Utah, to scale and 6.9 km long.
   [Open straight in the canyon](https://darkreaper48.github.io/jeep-tj-preview/?trail=pritchett).
-- **Drive** with W A S D or the arrow keys, or with the pedals on a phone. Take a lap and Drive the trail do it for you.
-- **Tires:** 5 to 35 psi. With less air the tread wraps over the rocks.
-- **Sound:** start the engine and hear it, the gravel and the suspension. Tune changes the mix and the muffler.
-- **Open it up:** tap a door, the hood or the rear gate. The hardtop comes off, and X-ray shows the frame and axles.
-- **Change the time of day** with the slider at the top, or press play and watch the sun and its shadows cross the land.
+- **Drive** with W A S D or the arrow keys, or with the pedals on a phone. **Navigate** has a map, the
+  waypoints, the other trail and **Start auto drive**, which does the driving for you.
+- **Tires:** 5 to 35 psi, under the gear. With less air the tread wraps over the rocks.
+- **Sound:** start the engine and hear it, the gravel and the suspension. The gear has the volume and a tuner
+  for the mix and the muffler.
+- **Open it up:** tap a door, the hood or the rear gate.
+- **Photo mode** stops time. Take the hardtop off, see the frame and axles with X-ray, turn the front wheels, move the
+  camera anywhere and save the picture.
+- **Change the time of day** with the slider in photo mode, or press play and watch the sun and its shadows cross the land.
   The headlights come on at dusk.
-- **Inspect** it on a stand: tap any part for its name and size, pull the whole Jeep apart, flex the axles and steer.
+- **Inspect** it from photo mode: the Jeep lifts off the ground. Tap any part for its name and size, pull the whole
+  Jeep apart, and flex the axles.
 
 The suspension runs on the link, shock and joint positions in the Fusion model. Weights, spring rates, damping,
 tire grip and engine pull are estimates.
@@ -34,6 +39,7 @@ from a plain file.
 
 | Release | Date | What changed | Jeep shown |
 | --- | --- | --- | --- |
+| 5 | 25 December 2026 | A cleaner screen: only the driving controls, 4-Lo and Lockers stay on it. A Navigate menu with a map, auto drive and waypoints, which asks before it switches trails. A photo mode that stops time, with the time of day, steering, Inspect and a Save picture button. Tire pressure and sound moved to Settings. Shadows with detail in them instead of black, headlights without a hard edge, and no more flicker on phones while driving | Version 36 |
 | 4 | 25 December 2026 | A second trail: the real Pritchett Canyon near Moab, 6.9 km, from a laser survey, with a trail picker. Tires with a 5 to 35 psi slider and tread that wraps over rocks. Engine, gravel, door and suspension sounds, with a Start engine button and a tuner. Fixed: a dark patch in the headlight beam at night | Version 36 |
 | 3 | 24 December 2026 | New export of the Jeep. The picture stays sharper when the browser slows the page down | Version 36 |
 | 2 | 24 December 2026 | Photo-realistic hilltop, a moving sun with live shadows, headlights at dusk | Version 29 |

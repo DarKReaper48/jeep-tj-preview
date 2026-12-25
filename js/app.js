@@ -13,6 +13,7 @@ import { Gauges } from './gauges.js';
 import { Jeep } from './jeep.js';
 import { fetchModel, listModels, unpack } from './library.js';
 import { JeepShade } from './light.js';
+import { TrailMap } from './map.js';
 import { jeepShapes } from './props.js';
 import { VehicleSim } from './sim.js';
 import { Stand } from './stand.js';
@@ -32,6 +33,8 @@ const TOGGLES = ['hood', 'doors', 'gate', 'top', 'xray', 'lights', 'night', 'low
 /** Camera angle for the opening shot, from ahead of the driver's side. */
 const HERO = -2.62;
 const DAY_RATE = 0.28; // hours a second while the day plays
+const TURN_RATE = 0.9; // how fast A and D turn the wheels in photo mode, in full turns to one side a second
+const MENUS = { nav: 'navigate', setup: 'settings' }; // each menu, and the button that opens it
 
 class App {
   constructor(saved) {
@@ -39,9 +42,10 @@ class App {
     this.sound = new Sound();
     this.motor = new Ignition();
     this.models = [];
-    this.mode = 'drive';
+    this.mode = 'drive'; // or 'photo', with time standing still, or 'inspect', with the Jeep lifted as well
     this.on = Object.fromEntries(TOGGLES.map((t) => [t, saved.on?.[t] ?? t === 'low']));
     this.auto = false;
+    this.turn = 0; // where the front wheels point in photo mode, from -1 (right) to 1 (left)
     this.steps = 0;
     this.tick = 0;
     this.sinceTouch = 0;
@@ -56,7 +60,7 @@ class App {
   async open() {
     this._renderer();
     this._page();
-    this._signs();
+    this._credit();
     this.world = this._world();
     this.world.catch(() => {}); // reported by whoever waits for it
     this.models = await listModels();
@@ -71,16 +75,17 @@ class App {
     if (this.running) return;
     this.running = true;
     for (const t of TOGGLES) if (t !== 'night') this.set(t, this.on[t], true);
-    if (this.saved.at) this.sim.place(...this.saved.at, 0.02);
+    if (this.saved.at) this._settle(...this.saved.at);
     if (VIEWS[this.saved.view]) this.view(this.saved.view);
     if (this.saved.view === undefined) this.rig.look.yaw = HERO;
-    if (this.saved.mode === 'inspect') this.setMode('inspect');
+    if (['photo', 'inspect'].includes(this.saved.mode)) this.setMode(this.saved.mode);
     hot?.snapshot?.(() => this.snapshot());
     await this._ready();
   }
 
   /** Light the place, build every shader and start drawing. */
   async _ready() {
+    this._signs();
     this.progress('Setting the scene, working out the shadows', 0.98);
     await this.daylight.ready();
     this.setHour(this.hour);
@@ -107,7 +112,7 @@ class App {
 
   snapshot() {
     const h = Math.atan2(-this.sim.R[6], this.sim.R[0]);
-    return { on: this.on, hour: this.hourGoal, day: this.day, psi: this.psiGoal, mode: this.mode, view: this.mode === 'inspect' ? this.drivingView : this.rig.view, version: this.entry?.version, trail: this.trail, at: [this.sim.pos[0], this.sim.pos[2], h] };
+    return { on: this.on, hour: this.hourGoal, day: this.day, psi: this.psiGoal, mode: this.mode, view: this.mode === 'drive' ? this.rig.view : this.cut.view, version: this.entry?.version, trail: this.trail, at: [this.sim.pos[0], this.sim.pos[2], h] };
   }
 
   // ---------------------------------------------------------------- world
@@ -158,14 +163,20 @@ class App {
     this._resize();
   }
 
-  /** Put the trail's name, places and buttons on the page. */
+  /** Put the trail in the Navigate menu: its map, what Auto drive does there, and its waypoints. */
   _signs() {
-    const trail = TRAILS[this.trail], option = (value, text) => Object.assign(document.createElement('option'), { value, textContent: text });
-    $('trail').replaceChildren(...Object.entries(TRAILS).map(([k, t]) => option(k, t.name)));
-    $('trail').value = this.trail;
-    $('goto').replaceChildren(option('', 'Go to…'), ...Object.entries(trail.places).map(([k, name]) => option(k, name)));
-    $('lap').textContent = trail.drive[0];
-    this._credit();
+    const trail = TRAILS[this.trail], { places } = this.terrain;
+    for (const b of $('trails').children) b.setAttribute('aria-pressed', b.dataset.trail === this.trail);
+    $('autoAbout').textContent = trail.auto;
+    $('waypoints').replaceChildren(...Object.entries(trail.places).map(([key, name], i) => {
+      const button = el('button', ''), label = el('span', name), { metres } = places[key];
+      button.type = 'button';
+      button.dataset.place = key;
+      if (metres !== undefined) label.append(el('small', `${(metres / 1000).toFixed(1)} km`));
+      button.append(el('b', i + 1), label);
+      return button;
+    }));
+    this.map.open(this.terrain, trail.map);
     $('view').setAttribute('aria-label', `${trail.about} Drag to look around, tap a door or the hood to open it.`);
   }
 
@@ -185,7 +196,8 @@ class App {
     this.renderer.setAnimationLoop(null);
     this.lap(false);
     this.ignite(false);
-    if (this.mode === 'inspect') this.setMode('drive');
+    this.menu(null);
+    this.setMode('drive');
     this.settling = false;
     const old = { trail: this.trail, hour: this.hour, day: this.day }, { cover } = this, night = this.on.night;
     cover.classList.remove('done', 'failed');
@@ -205,7 +217,7 @@ class App {
       // Stay where we were.
       console.error(error);
       Object.assign(this, old, { hourGoal: old.hour, world: Promise.resolve(), waiting: false });
-      this._signs();
+      this._credit();
       this._leave();
       this.say('That trail could not be loaded. Check the connection and try again.', 8);
       return;
@@ -231,7 +243,6 @@ class App {
     was.scenery.dispose?.();
     was.outdoors.dispose();
     was.daylight.dispose();
-    this._signs();
     this.rig.set(view);
     this.rig.look.yaw = view === 'chase' ? HERO : 0;
     this.touched = false;
@@ -360,12 +371,8 @@ class App {
     this.sim.setPressure(this.psi);
     this.stand = new Stand(jeep.spec, VEHICLE, this.terrain);
     this.scene.add(jeep.object);
-    if (was) this.sim.place(was.pos[0], was.pos[2], Math.atan2(-was.R[6], was.R[0]), 0.02);
-    else {
-      const { x, z, heading } = this.terrain.places.start;
-      this.sim.place(x, z, heading, 0.02);
-      for (let i = 0; i < 1200; i++) this.sim.step(1 / 480);
-    }
+    const { x, z, heading } = this.terrain.places.start;
+    this._settle(...(was ? [was.pos[0], was.pos[2], Math.atan2(-was.R[6], was.R[0])] : [x, z, heading]));
     this.gauges.portraits(this.renderer, jeep, new VehicleSim(jeep.spec, VEHICLE, this.terrain));
     if (old) {
       Object.assign(jeep.open, old.open);
@@ -382,6 +389,12 @@ class App {
     for (const [button, ids] of [['hood', ['hood']], ['doors', ['doorL', 'doorR']], ['gate', ['carrier', 'tailgate', 'liftgate']], ['top', ['hardtop']]]) {
       this.button(button).hidden = !ids.some((id) => jeep.has(id));
     }
+  }
+
+  /** Set the Jeep down and let it come to rest on its springs. */
+  _settle(x, z, heading) {
+    this.sim.place(x, z, heading, 0.02);
+    for (let i = 0; i < 1200; i++) this.sim.step(1 / 480);
   }
 
   async openFile(file) {
@@ -464,25 +477,22 @@ class App {
       this._playButton();
       this.touch();
     });
-    this._tires();
-    for (const input of document.querySelectorAll('[name="mode"]')) input.addEventListener('change', () => this.setMode(input.value));
-    $('lap').addEventListener('click', () => this.lap(!this.auto));
-    $('drop').addEventListener('click', () => this.drop());
-    $('reset').addEventListener('click', () => this.reset());
+    $('turn').addEventListener('input', (e) => {
+      this.turn = snap(-e.target.value / 100);
+      this.touch();
+    });
+    $('turn').addEventListener('pointerup', () => setTimeout(() => $('turn').blur()));
+    this._menus();
     $('camera').addEventListener('click', () => this.nextView());
-    $('trail').addEventListener('change', (e) => {
-      e.target.blur();
-      this.setTrail(e.target.value).catch((error) => this._failed(error));
-    });
-    $('goto').addEventListener('change', (e) => {
-      this.goTo(e.target.value);
-      e.target.value = '';
-      e.target.blur();
-    });
+    $('photo').addEventListener('click', () => this.setMode('photo'));
+    $('back').addEventListener('click', () => this.setMode('drive'));
+    $('lift').addEventListener('click', () => this.setMode(this.mode === 'inspect' ? 'photo' : 'inspect'));
+    this._shutter();
     this.controls = new Controls({
       steer: $('steer'), gas: $('gas'), brake: $('brake'),
       shortcuts: {
-        KeyU: () => this.tuner.toggle(), Escape: () => this.tuner.toggle(false),
+        KeyU: () => this._tune(), Escape: () => this._escape(),
+        KeyN: () => this.mode === 'drive' && !$('loading') && this.menu('nav'), KeyP: () => $('loading') || this.setMode(this.mode === 'drive' ? 'photo' : 'drive'),
         KeyI: () => this.ignite(!this.motor.on), KeyM: () => $('mute').click(),
         KeyC: () => this.mode === 'drive' && this.nextView(), KeyR: () => this.reset(), KeyL: () => this.set('lights', !this.on.lights),
         KeyX: () => this.set('xray', !this.on.xray), KeyT: () => this.lap(!this.auto), KeyF: () => this.drop(),
@@ -491,19 +501,19 @@ class App {
     gestures($('view'), {
       drag: (dx, dy) => {
         this.touch();
+        this._aside();
         this.rig.drag(dx, dy, innerHeight);
       },
-      pan: (dx, dy) => this.mode === 'inspect' && this.rig.pan(dx, dy, innerHeight),
+      pan: (dx, dy) => this.mode !== 'drive' && this.rig.pan(dx, dy, innerHeight),
       zoom: (f) => {
         this.touch();
         this.rig.zoom(f);
       },
-      tap: (x, y) => this.tap(x, y),
+      tap: (x, y) => this._aside() || this.tap(x, y),
     });
     // Inspect tools.
     $('explode').addEventListener('input', (e) => (this.explodeGoal = e.target.value / 100));
     $('flex').addEventListener('input', (e) => (this.stand.flex = snap(e.target.value / 100)));
-    $('turn').addEventListener('input', (e) => (this.stand.turn = snap(-e.target.value / 100)));
     $('zoomTo').addEventListener('click', () => this.zoomToPart());
     $('hide').addEventListener('click', () => this.hidePart());
     $('showAll').addEventListener('click', () => {
@@ -512,7 +522,10 @@ class App {
     });
     // Model panel.
     const panel = $('panel');
-    $('model').addEventListener('click', () => panel.showModal());
+    $('model').addEventListener('click', () => {
+      this.menu(null);
+      panel.showModal();
+    });
     $('close').addEventListener('click', () => panel.close());
     panel.addEventListener('click', (e) => e.target === panel && panel.close());
     $('file').addEventListener('change', (e) => {
@@ -535,12 +548,155 @@ class App {
       this.openFile(e.dataTransfer.files[0]);
     });
     // After a mouse click or tap, hand the keyboard back to the driving keys.
-    addEventListener('click', (e) => e.detail && !panel.open && e.target.closest('button, label') && !e.target.closest('.slide, .pick, .psi') && setTimeout(() => document.activeElement?.blur()));
+    addEventListener('click', (e) => e.detail && !panel.open && e.target.closest('button, label') && !e.target.closest('.slide') && setTimeout(() => document.activeElement?.blur()));
     new ResizeObserver(() => this._resize()).observe($('app'));
     this._theme();
     darkScheme.addEventListener('change', () => this._theme());
     new MutationObserver(() => this._theme()).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
     calm.addEventListener('change', () => (this.rig.still = calm.matches));
+  }
+
+  /** The Navigate and Settings menus, and what is in them. */
+  _menus() {
+    this.map = new TrailMap($('chart'));
+    for (const [id, button] of Object.entries(MENUS)) {
+      $(button).addEventListener('click', () => this.menu(id));
+      // Sliders keep their own keys, so Escape has to be caught here.
+      $(id).addEventListener('keydown', (e) => {
+        if (e.code !== 'Escape') return;
+        e.stopPropagation();
+        this.menu(null);
+        $(button).focus();
+      });
+    }
+    $('trails').replaceChildren(...Object.entries(TRAILS).map(([key, { name }]) => {
+      const button = el('button', name);
+      button.type = 'button';
+      button.dataset.trail = key;
+      button.addEventListener('click', () => this._ask(key));
+      return button;
+    }));
+    $('go').addEventListener('click', () => this.setTrail(this.asked).catch((error) => this._failed(error)));
+    $('stay').addEventListener('click', () => this._ask(null));
+    $('auto').addEventListener('click', () => {
+      this.lap(!this.auto);
+      this._aside();
+    });
+    $('stopAuto').addEventListener('click', () => this.lap(false));
+    const visit = (key) => {
+      key === 'start' ? this.reset() : this.goTo(key);
+      this._aside();
+    };
+    const point = (key) => key !== this.map.picked && this._point(key);
+    const list = $('waypoints'), chart = $('chart'), under = (e) => e.target.closest?.('[data-place]')?.dataset.place ?? null;
+    list.addEventListener('click', (e) => under(e) && visit(under(e)));
+    for (const type of ['pointerover', 'focusin']) list.addEventListener(type, (e) => point(under(e)));
+    for (const type of ['pointerleave', 'focusout']) list.addEventListener(type, () => point(null));
+    chart.addEventListener('pointermove', (e) => {
+      point(this.map.find(e.offsetX, e.offsetY));
+      chart.style.cursor = this.map.picked ? 'pointer' : '';
+    });
+    chart.addEventListener('pointerleave', () => point(null));
+    chart.addEventListener('click', (e) => {
+      const key = this.map.find(e.offsetX, e.offsetY);
+      if (key) visit(key);
+    });
+    $('drop').addEventListener('click', () => {
+      this.drop();
+      this._aside();
+    });
+    this._tires();
+  }
+
+  /** Another trail was picked: ask before going there. Null, or the trail the Jeep is on, takes the question back. */
+  _ask(key) {
+    this.asked = key === this.trail ? null : key;
+    $('switch').hidden = !this.asked;
+    for (const b of $('trails').children) b.classList.toggle('asked', b.dataset.trail === this.asked);
+    if (!this.asked) return;
+    $('switchTo').textContent = `The Jeep leaves this spot and starts at the beginning of ${TRAILS[key].name}.`;
+    $('go').textContent = `Go to ${TRAILS[key].name}`;
+  }
+
+  /** Pointing at a waypoint in the list lights it up on the map, and the other way round. */
+  _point(key) {
+    this.map.picked = key;
+    for (const b of $('waypoints').children) b.classList.toggle('picked', b.dataset.place === key);
+    this.map.draw(this.sim);
+  }
+
+  /** Open one of the two menus, or close it if it is open. Null closes both. */
+  menu(name) {
+    for (const [id, button] of Object.entries(MENUS)) {
+      const open = id === name && $(id).hidden;
+      $(id).hidden = !open;
+      $(button).setAttribute('aria-expanded', open);
+    }
+    this._ask(null);
+    if (!$('nav').hidden) this._point(null);
+  }
+
+  /** Where a menu covers the picture, close it to show what was just started. True if that closed one. */
+  _aside() {
+    const open = Object.keys(MENUS).some((id) => !$(id).hidden);
+    if (!open || !Number(getComputedStyle($('app')).getPropertyValue('--covers'))) return false;
+    this.menu(null);
+    return true;
+  }
+
+  /** Escape closes whatever was opened last. */
+  _escape() {
+    if (!$('tuner').hidden) this.tuner.toggle(false);
+    else if (Object.keys(MENUS).some((id) => !$(id).hidden)) this.menu(null);
+    else this.setMode(this.mode === 'inspect' ? 'photo' : 'drive');
+  }
+
+  _tune() {
+    this.menu(null);
+    this.tuner.toggle();
+  }
+
+  /** Save picture. Inside claude.ai the page has to ask the app to save a file, and hides the button where it can't. */
+  _shutter() {
+    let save = async (filename, data) => {
+      const link = Object.assign(document.createElement('a'), { download: filename, href: URL.createObjectURL(data) });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    };
+    if (window.claude?.use) {
+      $('shoot').hidden = true;
+      window.claude.use('downloads').then((downloads) => {
+        if (!downloads) return;
+        save = (filename, data) => downloads.save({ filename, data });
+        $('shoot').hidden = false;
+      }, () => {});
+    }
+    $('shoot').addEventListener('click', async () => {
+      try {
+        const hour = clock(this.hour).replace(/\W+/g, '-');
+        await save(`jeep-tj-${this.trail}-${hour}.jpg`, await this.picture());
+      } catch (error) {
+        if (error.code === 'declined') return;
+        console.error(error);
+        this.say('The picture could not be saved here. A screenshot still works.', 6);
+      }
+    });
+  }
+
+  /** What the camera sees, without the controls and sharper than the screen shows it, as a JPEG. */
+  async picture() {
+    const { renderer, rig, scale } = this, canvas = renderer.domElement;
+    const longest = Math.max(rig.width, rig.height), sharp = Math.min(Math.max(devicePixelRatio, 2), phone ? 2.5 : 3, 4096 / longest);
+    if (!calm.matches) $('view').animate([{ filter: 'brightness(2.4)' }, { filter: 'none' }], { duration: 260, easing: 'ease-out' });
+    renderer.setPixelRatio(Math.max(sharp, scale));
+    this.jeep.setPixelSize(rig.pixelSize(sharp));
+    this.scenery.update(0, canvas.height, rig.camera.fov);
+    renderer.render(this.scene, rig.camera);
+    const taken = new Promise((done) => canvas.toBlob(done, 'image/jpeg', 0.93)); // reads the picture right away
+    renderer.setPixelRatio(scale); // and the next frame draws it as before
+    const blob = await taken;
+    if (!blob) throw new Error('The picture came out empty.');
+    return blob;
   }
 
   /** The tire pressure slider. */
@@ -570,6 +726,7 @@ class App {
   _audioControls() {
     const sound = this.sound, volume = $('volume'), mute = $('mute');
     this.tuner = new Tuner(sound, (text) => this.say(text, 6));
+    $('tune').addEventListener('click', () => this._tune());
     sound.clips.load().catch((e) => console.warn('Sound clips:', e.message)); // the built-in sounds still play
     const unlock = () => {
       if (!this.running || sound.ctx?.state === 'running') return;
@@ -657,14 +814,14 @@ class App {
 
   /** Tell the camera how much of the picture the controls cover, in pixels from each edge. */
   _insets() {
-    const app = $('app'), w = app.clientWidth, h = app.clientHeight;
-    const layout = getComputedStyle(app).getPropertyValue('--layout').trim();
-    const box = (id) => ($(id).offsetParent === null ? null : $(id).getBoundingClientRect());
-    const inset = { top: layout === 'wide' ? 0 : box(layout === 'tall' ? 'clock' : 'parts').bottom, bottom: 0, right: 0 };
-    const foot = box('gauges') ?? (layout === 'tall' ? box('inspect') : null);
-    if (foot) inset.bottom = h - foot.top;
-    if (layout !== 'tall' && this.mode === 'inspect') inset.right = w - box('inspect').left;
-    this.rig.inset = inset;
+    const app = $('app'), layout = getComputedStyle(app).getPropertyValue('--layout').trim(), inspecting = this.mode === 'inspect';
+    const box = (id) => $(id).getBoundingClientRect();
+    const foot = this.mode === 'drive' ? 'dash' : layout === 'tall' && inspecting ? 'inspect' : 'studio';
+    this.rig.inset = {
+      top: layout === 'wide' ? 0 : box('topbar').bottom,
+      bottom: app.clientHeight - box(foot).top,
+      right: inspecting && layout !== 'tall' ? app.clientWidth - box('inspect').left : 0,
+    };
   }
 
   // ---------------------------------------------------------------- actions
@@ -703,8 +860,9 @@ class App {
     if (on && this.mode !== 'drive') this.setMode('drive');
     if (on) this.ignite(true);
     this.auto = on;
-    $('lap').setAttribute('aria-pressed', on);
-    $('lap').textContent = TRAILS[this.trail].drive[on ? 1 : 0];
+    $('auto').classList.toggle('on', on);
+    $('auto').textContent = on ? 'Stop auto drive' : 'Start auto drive';
+    $('stopAuto').hidden = !on;
     this.touch();
     this.sim.lockers = on || this.on.lockers;
     this.button('lockers').setAttribute('aria-pressed', this.sim.lockers);
@@ -726,9 +884,10 @@ class App {
     sim.place(sim.pos[0], sim.pos[2], Math.atan2(-sim.R[6], sim.R[0]), 1);
   }
 
+  /** Back to the start, with the drums and cones stood up again. */
   reset() {
     this.lap(false);
-    if (this.mode !== 'drive') this.setMode('drive');
+    this.setMode('drive');
     this.stand.t = 1;
     this.settling = false;
     this.props.reset();
@@ -748,8 +907,8 @@ class App {
     this.jumped = true;
   }
 
-  view(name) {
-    this.rig.set(name);
+  view(name, look) {
+    this.rig.set(name, look);
     $('camera').querySelector('b').textContent = VIEWS[name].label;
   }
 
@@ -759,31 +918,43 @@ class App {
     this.view(order[(order.indexOf(this.rig.view) + 1) % order.length]);
   }
 
+  /**
+   * 'drive', 'photo' or 'inspect'. In photo mode everything holds still, even in mid-air, and carries on from there
+   * afterwards. Inspect is part of photo mode: it lifts the Jeep, and puts it back just as it stood.
+   */
   setMode(mode) {
-    if (mode === this.mode) return;
+    const was = this.mode;
+    if (mode === was) return;
     this.mode = mode;
-    document.querySelector(`[name="mode"][value="${mode}"]`).checked = true;
     $('app').dataset.mode = mode;
+    $('lift').setAttribute('aria-pressed', mode === 'inspect');
+    this.menu(null);
     this.touch();
+    this.hint();
+    if (was === 'drive') {
+      // Keep the shot, but let the camera go anywhere from here.
+      const { rig } = this, { yaw, pitch, zoom } = rig.look, from = VIEWS[rig.view], to = VIEWS.orbit, half = (fov) => Math.tan((fov * Math.PI) / 360);
+      this.cut = { view: rig.view, look: { yaw, pitch, zoom } };
+      this.turn = Math.min(1, Math.max(-1, this.sim.steer / VEHICLE.maxSteer));
+      this._turned();
+      if (rig.view === 'driver') rig.set('orbit');
+      else rig.set('orbit', { yaw: from.yaw + yaw - to.yaw, pitch: from.pitch + pitch - to.pitch, zoom: Math.min(2.6, (zoom * from.distance * half(from.fov)) / (to.distance * half(to.fov))) });
+    }
     if (mode === 'inspect') {
-      this.lap(false);
-      this.drivingView = this.rig.view;
-      this.stand.flex = this.stand.turn = 0;
-      this.explodeGoal = 0;
-      for (const id of ['explode', 'flex', 'turn']) $(id).value = 0;
+      this.stand.flex = 0;
+      this.stand.turn = this.turn;
+      for (const id of ['explode', 'flex']) $(id).value = 0;
       this.stand.raise(this.sim);
       this.settling = false;
-      const yaw = this.rig.view === 'driver' ? -2.5 : (VIEWS[this.rig.view].yaw + this.rig.look.yaw);
-      this.rig.set('orbit', { yaw: yaw - VIEWS.orbit.yaw });
-    } else {
+    } else if (was === 'inspect') {
       this.select(null);
-      this.explodeGoal = 0;
-      const { sim } = this;
-      sim.place(sim.pos[0], sim.pos[2], Math.atan2(-sim.R[6], sim.R[0]), 0.02);
-      this.stand.lower(sim);
+      if (mode === 'drive') this.sim.letGo();
+      else this.sim.turnWheels(this.turn * VEHICLE.maxSteer);
+      this.stand.lower(this.sim);
       this.settling = true;
-      this.view(this.drivingView ?? 'chase');
     }
+    this.explodeGoal = 0;
+    if (mode === 'drive') this.view(this.cut.view, this.cut.look);
     this._insets();
     requestAnimationFrame(() => this._insets());
   }
@@ -844,16 +1015,18 @@ class App {
     const dt = Math.min(real, 1 / 15);
     const { sim, jeep, rig, scenery, outdoors } = this;
     this._clock(dt);
-    const driving = this.mode === 'drive' && !this.settling;
+    const lifted = this.mode === 'inspect' || this.settling;
+    this._steer(dt, lifted);
+    const driving = this.mode === 'drive' && !lifted && !sim.held;
     if (driving) this._drive(dt);
-    else if (this.stand.update(dt, calm.matches) && this.settling) this.settling = false;
+    else if (lifted && this.stand.update(dt, calm.matches) && this.settling) this.settling = false;
     const goal = this.explodeGoal ?? 0;
     jeep.explode += (goal - jeep.explode) * (calm.matches ? 1 : 1 - Math.exp(-dt * 8));
     if (Math.abs(goal - jeep.explode) < 0.001) jeep.explode = goal;
     rig.spread = jeep.explode;
 
-    const pose = driving ? sim : this.stand.jeep;
-    const rev = this.mode === 'inspect' && this.controls.down.has('gas');
+    const pose = lifted ? this.stand.jeep : sim;
+    const rev = this.mode !== 'drive' && this.controls.down.has('gas');
     if (rev && !this.rev) this.ignite(true);
     this.rev = rev;
     this.motor.update(dt, driving ? sim : null, rev);
@@ -880,25 +1053,51 @@ class App {
     // Clean while it is being inspected, a little dustier with every metre driven.
     this.dirt = Math.min(1, (this.dirt ?? 0.4) + (driving ? Math.abs(sim.speed) * dt * 0.0025 : 0));
     const dust = outdoors.uniforms.uDust;
-    dust.value += ((driving ? this.dirt : 0) - dust.value) * (1 - Math.exp(-dt * 4));
+    dust.value += ((lifted ? 0 : this.dirt) - dust.value) * (1 - Math.exp(-dt * 4));
     this.shade.update(!this.shade.ready);
-    scenery.update(calm.matches ? 0 : dt, this.renderer.domElement.height, rig.camera.fov);
-    this._lamps(driving);
+    scenery.update(calm.matches || this.mode === 'photo' ? 0 : dt, this.renderer.domElement.height, rig.camera.fov);
+    this._lamps(!lifted);
     jeep.glare(rig.camera);
     this.gauges.update(dt, pose);
-    if (!driving) this._angles(pose);
-    this.renderer.shadowMap.needsUpdate = !phone || this.tick % 2 === 0;
+    if (lifted) this._angles(pose);
+    if (this.tick % 6 === 0 && !$('nav').hidden) this.map.draw(sim);
+    // Phones skip every other redraw of the shadows, but never while the Jeep moves: it would run ahead of its own
+    // shadow, and its sunny side would flicker.
+    this.renderer.shadowMap.needsUpdate = !phone || jeep.moved() || this.tick % 2 === 0;
     this.renderer.render(this.scene, rig.camera);
     this._pace(real, began);
   }
 
-  /** What the Flex and Steer sliders have done, in degrees. */
+  /** Photo mode: turn the front wheels with the slider, or A and D. Back in drive mode they return before time goes on. */
+  _steer(dt, lifted) {
+    const { sim, stand } = this, { down } = this.controls;
+    if (this.mode !== 'drive') {
+      const by = (down.has('left') ? 1 : 0) - (down.has('right') ? 1 : 0);
+      if (by) this.turn = Math.min(1, Math.max(-1, this.turn + by * dt * TURN_RATE));
+      this._turned();
+      stand.turn = this.turn;
+    }
+    if (lifted) return;
+    const goal = this.mode === 'drive' ? sim.held?.steer : this.turn * VEHICLE.maxSteer, off = goal - sim.steer;
+    if (Math.abs(off) > 1e-6) sim.turnWheels(calm.matches || Math.abs(off) < 0.003 ? goal : sim.steer + off * (1 - Math.exp(-dt * 14)));
+    else if (this.mode === 'drive') sim.letGo();
+  }
+
+  /** Show on the slider where the front wheels point. */
+  _turned() {
+    const { turn } = this;
+    if (turn === this.shown) return;
+    this.shown = turn;
+    const degrees = Math.round((Math.abs(turn) * VEHICLE.maxSteer * 180) / Math.PI), text = degrees ? `${degrees}° ${turn > 0 ? 'left' : 'right'}` : 'Straight';
+    $('turn').value = -100 * turn;
+    $('turn').setAttribute('aria-valuetext', text);
+    $('turnNow').textContent = text;
+  }
+
+  /** What the Flex slider has done, in degrees. */
   _angles(pose) {
     const deg = (v) => `${Math.abs((v * 180) / Math.PI).toFixed(1)}°`;
-    const { flex, turn } = this.stand.now, parts = [];
-    if (Math.abs(flex) > 0.02) parts.push(`Front axle ${deg(pose.front.roll)}, rear ${deg(pose.rear.roll)}`);
-    if (Math.abs(turn) > 0.02) parts.push(`Wheels ${deg(pose.wheels[0].steer)} and ${deg(pose.wheels[1].steer)}`);
-    const text = parts.join('. ');
+    const text = Math.abs(this.stand.now.flex) > 0.02 ? `Front axle ${deg(pose.front.roll)}, rear ${deg(pose.rear.roll)}` : '';
     if (text !== this.angleText) $('angles').textContent = this.angleText = text;
   }
 
@@ -988,9 +1187,9 @@ class App {
     }
   }
 
-  _lamps(driving) {
+  _lamps(standing) {
     const c = this.sim.controls;
-    const brake = driving && (c.brake > 0.05 || (c.hold && Math.abs(this.sim.speed) > 0.1));
+    const brake = standing && (c.brake > 0.05 || (c.hold && Math.abs(this.sim.speed) > 0.1));
     const key = `${this.on.lights}${brake}`;
     if (key === this.lampsWere) return;
     this.lampsWere = key;
