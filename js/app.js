@@ -1057,7 +1057,7 @@ class App {
     this.shade.update(!this.shade.ready);
     scenery.update(calm.matches || this.mode === 'photo' ? 0 : dt, this.renderer.domElement.height, rig.camera.fov);
     this._lamps(!lifted);
-    jeep.glare(rig.camera);
+    jeep.glare(rig.camera, dt);
     this.gauges.update(dt, pose);
     if (lifted) this._angles(pose);
     if (this.tick % 6 === 0 && !$('nav').hidden) this.map.draw(sim);
