@@ -1,6 +1,13 @@
 {
   "models": [
     {
+      "version": 36,
+      "file": "jeep-v36.glb",
+      "bytes": 11077148,
+      "exported": "2026-12-24T21:09:07",
+      "note": "New axle centers and bump stops, reshaped fenders, rock sliders and inner fenders"
+    },
+    {
       "version": 29,
       "file": "jeep-v29.glb",
       "bytes": 10561920,
