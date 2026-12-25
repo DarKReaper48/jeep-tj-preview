@@ -3,7 +3,8 @@
 // The shape of the ground is measured. It comes from the U.S. Geological Survey's 2020 laser survey, about five
 // points to the square metre: every half metre beside the trail, every 2 m on the walls and every 8 m beyond.
 // What a survey from the air cannot see is made up here: rock beds a hand or two thick on the slopes, a little
-// roughness, and the loose rocks. See scene/pritchett/README.md.
+// roughness, and the loose rocks. The big obstacles have ground of their own, every eighth of a metre: the same laser
+// points with their ledges cut sharp again, after photographs. See scene/pritchett/README.md.
 //
 // X runs east and Z runs south, in metres from the middle of the map.
 import * as THREE from 'three';
@@ -12,6 +13,7 @@ import { noise2, rng, rockGeometry } from './terrain.js';
 export const HALF = 3072; // half the width of the map
 const STEP = 0.25; // between the points of the ground the tires feel
 const BLOCK = 8, SIDE = BLOCK / STEP + 1; // that ground is worked out in squares of this many metres, when needed
+const SHARP = 65; // points along a square at a big obstacle, twice as close together
 const CELL = 16; // and so are the loose rocks
 const FINE = 4; // and looked up in squares of this size
 
@@ -59,7 +61,8 @@ export async function readHeights(buffer) {
 
 /** Square tiles of 64 x 64 heights cut from one picture, with the row and column they share with their neighbours. */
 class Tiles {
-  constructor(picture, list, size, beyond) {
+  /** `metres` turns a number from the picture into a height, given the tile's entry in the list. */
+  constructor(picture, list, size, beyond, metres = (v) => v / 100 - 200) {
     this.size = size;
     this.step = size / 64;
     this.beyond = beyond;
@@ -67,7 +70,7 @@ class Tiles {
     this.index = new Int16Array(this.wide * this.wide).fill(-1);
     list.forEach(([i, j], n) => (this.index[this._slot(i, j)] = n));
     const across = picture.width / 64, D = (this.data = new Float32Array(list.length * 65 * 65));
-    const read = (n, x, y) => picture.data[(((n / across) | 0) * 64 + y) * picture.width + (n % across) * 64 + x] / 100 - 200;
+    const read = (n, x, y) => metres(picture.data[(((n / across) | 0) * 64 + y) * picture.width + (n % across) * 64 + x], list[n]);
     list.forEach(([i, j], n) => {
       for (let y = 0; y < 65; y++) {
         for (let x = 0; x < 65; x++) {
@@ -149,18 +152,21 @@ class Line {
 }
 
 export class Canyon {
-  /** `shade` is how brightly each spot sent the laser back: rock, sand and tire marks. Only for looks. */
-  static async load(shapes, shade = null) {
+  /**
+   * `shade` is how brightly each spot sent the laser back: rock, sand and tire marks. `stain` is the rubber and the
+   * yellow rock on the big obstacles. Both are only for looks.
+   */
+  static async load(shapes, shade = null, stain = null) {
     const get = async (name, how) => {
       const r = await fetch(BASE + name);
       if (!r.ok) throw new Error(`${BASE + name} could not be loaded (${r.status}).`);
       return r[how]();
     };
-    const [map, ...pictures] = await Promise.all([get('map.json', 'json'), ...['near', 'mid', 'wide'].map((n) => get(`${n}.png`, 'arrayBuffer').then(readHeights))]);
-    return new Canyon(map, pictures, shapes, shade);
+    const [map, ...pictures] = await Promise.all([get('map.json', 'json'), ...['near', 'mid', 'wide', 'sharp'].map((n) => get(`${n}.png`, 'arrayBuffer').then(readHeights))]);
+    return new Canyon(map, pictures, shapes, shade, stain);
   }
 
-  constructor(map, [near, mid, wide], shapes = null, shade = null) {
+  constructor(map, [near, mid, wide, sharp], shapes = null, shade = null, stain = null) {
     this.map = map;
     this.shapes = shapes;
     const W = wide.width;
@@ -172,13 +178,27 @@ export class Canyon {
     };
     this.mid = new Tiles(mid, map.mid, 128, far);
     this.near = new Tiles(near, map.near, 32, (x, z) => this.mid.at(x, z));
+    this.sharp = new Tiles(sharp, map.sharp, BLOCK, (x, z) => this._plain(x, z), (v, [, , low]) => low / 100 + v * 0.003);
     this.shade = shade;
+    this.stains = stain;
     this.sight = 56000; // metres to the farthest mountains
     this.steep = true; // the camera has walls to stay clear of
     this.loop = new Line(map.line);
     this.blocks = new Map();
     this.cells = new Map();
     this.beside = new Map();
+    // Broken rock lies thick on the slopes round the big obstacles: the squares of loose rocks this applies to.
+    this.broken = new Set();
+    for (const [i, j] of map.sharp) for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) this.broken.add(this._cell(Math.floor((i * BLOCK) / CELL) + a, Math.floor((j * BLOCK) / CELL) + b));
+    // Rocks put down by hand at the big obstacles: shape, place, size, turn, tilt both ways, height and depth in the ground.
+    this.placed = new Map();
+    this.reach = 1.3;
+    for (const stone of map.stones ?? []) {
+      const key = this._cell(Math.floor(stone[1] / CELL), Math.floor(stone[2] / CELL));
+      if (!this.placed.has(key)) this.placed.set(key, []);
+      this.placed.get(key).push(stone);
+      this.reach = Math.max(this.reach, stone[3] * 0.75);
+    }
     this._n = [0, 1, 0];
     this.places = Object.fromEntries(Object.entries(map.places).map(([k, m]) => [k, this.place(m)]));
   }
@@ -205,8 +225,18 @@ export class Canyon {
     return 1 - smooth(0.14, 0.32, slope + 0.05 * noise2(x * 0.7, z * 0.7));
   }
 
-  /** The surveyed ground with small rock beds and roughness added, wherever the survey is fine enough to deserve them. */
+  /** The ground without its loose rocks. */
   shape(x, z) {
+    return this.isSharp(x, z) ? this.sharp.at(x, z) : this._plain(x, z);
+  }
+
+  /** At one of the big obstacles, where the ground is known every eighth of a metre. */
+  isSharp(x, z) {
+    return this.sharp.tile(Math.floor(x / BLOCK), Math.floor(z / BLOCK)) >= 0;
+  }
+
+  /** The surveyed ground with small rock beds and roughness added, wherever the survey is fine enough to deserve them. */
+  _plain(x, z) {
     const h = this.near.at(x, z);
     if (this.near.tile(Math.floor(x / 32), Math.floor(z / 32)) < 0) return h;
     const e = 0.7, dx = this.near.at(x + e, z) - this.near.at(x - e, z), dz = this.near.at(x, z + e) - this.near.at(x, z - e);
@@ -230,6 +260,16 @@ export class Canyon {
     return shade.data[(((n / across) | 0) * 64 + v) * shade.width + (n % across) * 64 + u] / 255;
   }
 
+  /** What the big obstacles are stained with, 0 to 255: tire rubber, yellow rock, and how far a ledge is cut away below. */
+  stain(x, z, out) {
+    const { stains } = this, i = Math.floor(x / BLOCK), j = Math.floor(z / BLOCK), n = stains ? this.sharp.tile(i, j) : -1;
+    if (n < 0) return out.fill(0);
+    const across = stains.width / 96, u = Math.min(31, (x - i * BLOCK) * 4) | 0, v = Math.min(31, (z - j * BLOCK) * 4) | 0;
+    const at = (((n / across) | 0) * 32 + v) * stains.width + (n % across) * 96 + u;
+    for (let k = 0; k < 3; k++) out[k] = stains.data[at + k * 32];
+    return out;
+  }
+
   /** How high the ground stands in the way, as a sine, in `out.length` directions round a point: west, then by north. */
   horizon(x, y, z, out) {
     for (let k = 0; k < out.length; k++) {
@@ -241,13 +281,18 @@ export class Canyon {
     return out;
   }
 
-  /** One square of the ground the tires feel: heights every 0.25 m. */
+  _cell(i, j) {
+    return (j + 512) * 1024 + i + 512;
+  }
+
+  /** One square of the ground the tires feel: heights every 0.25 m, or 0.125 m at the big obstacles. */
   block(i, j) {
-    const key = (j + 512) * 1024 + i + 512;
+    const key = this._cell(i, j);
     let b = this.blocks.get(key);
     if (!b) {
-      b = new Float32Array(SIDE * SIDE);
-      for (let n = 0; n < SIDE; n++) for (let m = 0; m < SIDE; m++) b[n * SIDE + m] = this.shape(i * BLOCK + m * STEP, j * BLOCK + n * STEP);
+      const side = this.sharp.tile(i, j) < 0 ? SIDE : SHARP, step = BLOCK / (side - 1);
+      b = new Float32Array(side * side);
+      for (let n = 0; n < side; n++) for (let m = 0; m < side; m++) b[n * side + m] = this.shape(i * BLOCK + m * step, j * BLOCK + n * step);
       if (this.blocks.size > 900) this.blocks.delete(this.blocks.keys().next().value);
       this.blocks.set(key, b);
     }
@@ -260,14 +305,15 @@ export class Canyon {
     const i = Math.floor(x / BLOCK), j = Math.floor(z / BLOCK);
     if (i !== this._i || j !== this._j || !this._b) {
       this._b = this.block(i, j);
+      this._side = this._b.length === SIDE * SIDE ? SIDE : SHARP;
       this._i = i;
       this._j = j;
     }
-    const g = this._b, u = (x - i * BLOCK) / STEP, v = (z - j * BLOCK) / STEP;
-    const m = Math.min(SIDE - 2, u | 0), n = Math.min(SIDE - 2, v | 0), a = u - m, b = v - n, k = n * SIDE + m;
+    const g = this._b, side = this._side, per = (side - 1) / BLOCK, u = (x - i * BLOCK) * per, v = (z - j * BLOCK) * per;
+    const m = Math.min(side - 2, u | 0), n = Math.min(side - 2, v | 0), a = u - m, b = v - n, k = n * side + m;
     // Same diagonal as the mesh: (m+1, n) to (m, n+1).
-    if (a + b <= 1) return g[k] + (g[k + 1] - g[k]) * a + (g[k + SIDE] - g[k]) * b;
-    return g[k + SIDE + 1] + (g[k + SIDE] - g[k + SIDE + 1]) * (1 - a) + (g[k + 1] - g[k + SIDE + 1]) * (1 - b);
+    if (a + b <= 1) return g[k] + (g[k + 1] - g[k]) * a + (g[k + side] - g[k]) * b;
+    return g[k + side + 1] + (g[k + side] - g[k + side + 1]) * (1 - a) + (g[k + 1] - g[k + side + 1]) * (1 - b);
   }
 
   heightAt(x, z) {
@@ -305,7 +351,7 @@ export class Canyon {
     let list = this.beside.get(key);
     if (list) return list;
     list = [];
-    const x0 = i * FINE, z0 = j * FINE, reach = 1.3, seen = new Set();
+    const x0 = i * FINE, z0 = j * FINE, { reach } = this, seen = new Set();
     for (const a of [x0 - reach, x0 + FINE + reach]) {
       for (const b of [z0 - reach, z0 + FINE + reach]) seen.add(this.rocks(Math.floor(a / CELL), Math.floor(b / CELL)));
     }
@@ -321,32 +367,37 @@ export class Canyon {
 
   /** The loose rocks of one 16 m square, laid out the first time they are needed. */
   rocks(i, j) {
-    const key = (j + 512) * 1024 + i + 512;
+    const key = this._cell(i, j);
     let list = this.cells.get(key);
     if (list) return list;
     list = [];
     this.cells.set(key, list);
     if (this.near.tile(i >> 1, j >> 1) < 0) return list;
+    const placed = this.placed.get(key) ?? [];
+    placed.forEach(([name, x, z, size, turn, pitch, roll, flat, sink], n) => list.push(this._rock(name, key + 100 + n, x, z, size, flat, turn, pitch, roll, sink)));
     const r = rng(key * 7 + 11), kinds = ['block', 'slab', 'wedge', 'stoneA', 'pile', 'block', 'stoneB', 'slab'];
-    for (let n = 0; n < 26; n++) {
-      const x = (i + r()) * CELL, z = (j + r()) * CELL, big = r() ** 5, turn = r() * 6.283, tilt = 0.16 * (r() - 0.5), name = kinds[(r() * kinds.length) | 0], chance = r(), flat = 0.75 + 0.35 * r();
+    // More of them, and bigger, lie about where ledges have broken off.
+    const broken = this.broken.has(key);
+    for (let n = 0; n < (broken ? 70 : 26); n++) {
+      const x = (i + r()) * CELL, z = (j + r()) * CELL, big = r() ** (broken ? 3.2 : 5), turn = r() * 6.283, tilt = 0.16 * (r() - 0.5), name = kinds[(r() * kinds.length) | 0], chance = r(), flat = 0.75 + 0.35 * r();
       const size = 0.22 + 1.5 * big, line = this.loop.near(x, z), off = line ? Math.abs(line[0]) : 9;
       // Clear of the wheels, apart from stones small enough to roll over.
       if (off < (size < 0.32 ? 0.2 : 1.25 + size * 0.75)) continue;
       // They come to rest in hollows and at the foot of steps, not out on bare slickrock.
       const h = this.near.at(x, z), e = 2.2, around = (this.near.at(x + e, z) + this.near.at(x - e, z) + this.near.at(x, z + e) + this.near.at(x, z - e)) / 4;
       const slope = Math.hypot(this.near.at(x + 1, z) - this.near.at(x - 1, z), this.near.at(x, z + 1) - this.near.at(x, z - 1)) / 2;
-      if (slope > 0.75 || chance > 0.1 + 2.2 * Math.max(0, around - h) + 0.25 * smooth(0.1, 0.35, slope)) continue;
+      if (placed.some((p) => Math.hypot(p[1] - x, p[2] - z) < (p[3] + size) * 0.55)) continue;
+      if (slope > (broken ? 0.95 : 0.75) || chance > (broken ? 0.12 : 0.1) + 2.2 * Math.max(0, around - h) + (broken ? 0.55 : 0.25) * smooth(0.1, 0.35, slope)) continue;
       list.push(this._rock(name, key + n, x, z, size, flat, turn, tilt));
     }
     return list;
   }
 
   /** One rock, where it lies. */
-  _rock(name, seed, x, z, size, flat, turn, tilt) {
+  _rock(name, seed, x, z, size, flat, turn, tilt, roll = tilt * 0.7, sink = 0.24) {
     const b = this._shape(name).boundingBox.getSize(new THREE.Vector3()), k = size / Math.max(b.x, b.z), foot = this.shape(x, z);
-    const matrix = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(tilt, turn, tilt * 0.7, 'YXZ')).scale(new THREE.Vector3(k, k * flat, k));
-    matrix.setPosition(x, foot - b.y * k * flat * 0.24, z);
+    const matrix = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(tilt, turn, roll, 'YXZ')).scale(new THREE.Vector3(k, k * flat, k));
+    matrix.setPosition(x, foot - b.y * k * flat * sink, z);
     return { name, matrix, seed, size, at: [x, foot, z] };
   }
 

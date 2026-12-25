@@ -36,14 +36,14 @@ export const TRAILS = {
     credit: [
       'The real canyon near Moab, Utah, to scale. Terrain data available from ', ['U.S. Geological Survey', 'https://www.usgs.gov/3d-elevation-program'], ', National Geospatial Program. Trail line ',
       ['© OpenStreetMap contributors', 'https://www.openstreetmap.org/copyright'], '. Contains modified Copernicus Sentinel data 2024. Surfaces, rocks and plants from ', ['Poly Haven', 'https://polyhaven.com'],
-      '. Small rock beds, loose rocks and wall colours are shaped by eye.',
+      '. Ledge edges, small rock beds, loose rocks and colours are shaped by eye.',
     ],
     hour: 10.6,
     auto: 'Drives up the canyon from where the Jeep is, until you take over.',
     map: [[246, 203, 166], [112, 56, 38]],
     places: {
-      start: 'Canyon mouth', ledges: 'Ledges', brickyard: 'Brickyard', chewy: 'Chewy Hill', rocker: 'Rocker Knocker', axle: 'Axle Hill', rockpile: 'Rock Pile',
-      shelf: 'Two-step climb', yellow: 'Yellow Hill', top: 'Top of the canyon',
+      start: 'Canyon mouth', ledges: 'Ledges', brickyard: 'Brickyard', chewy: 'Chewy Hill', tube: 'The Tube', tub: 'Hot Tub', rocker: 'Rocker Knocker',
+      stair: 'Staircase', axle: 'Axle Hill', rockpile: 'Rock Pile', yellow: 'Yellow Hill', top: 'Top of the canyon',
     },
     end: 'That is the top of the canyon.',
     parts: 10,
