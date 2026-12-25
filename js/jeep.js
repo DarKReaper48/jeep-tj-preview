@@ -93,13 +93,7 @@ export class Jeep {
       this.beams.push(beam);
       this.object.add(beam, beam.target);
     }
-    for (const p of at) {
-      const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffe9c4, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
-      glow.position.copy(p).setX(p.x - 0.06);
-      glow.visible = false;
-      this.glows.push(glow);
-      this.object.add(glow);
-    }
+    for (const lens of this.lenses) this.glows.push(new Glare(lens));
     // The red the tail lamps leave on the ground behind.
     if (this.lite || !this.tailAt.length) return;
     const c = this.tailAt.reduce((s, p) => s.add(p), new THREE.Vector3()).divideScalar(this.tailAt.length);
@@ -109,20 +103,11 @@ export class Jeep {
     this.object.add(this.tail, this.tail.target);
   }
 
-  /** The glow swells as the lamps point at the camera. */
-  glare(camera) {
-    if (!this._lit) return;
-    const eye = camera.position.clone().applyMatrix4(new THREE.Matrix4().copy(this.object.matrix).invert());
-    for (const g of this.glows) {
-      const d = eye.clone().sub(g.position), away = d.length();
-      const facing = Math.max(0, -d.x / away) ** 3;
-      g.visible = facing > 0.01;
-      g.material.opacity = facing * (0.22 + 0.6 * this._dark);
-      g.scale.setScalar((0.6 + 0.8 * this._dark) * (0.5 + 0.5 * facing));
-    }
+  /** The glare of the headlights, for the camera about to look at them. */
+  glare(camera, dt) {
+    for (const g of this.glows) g.update(camera, dt, this._lit ? this._dark : -1);
   }
 
-  /** `wheel` is set for the tire on one of the four wheels, which changes shape. */
   _material(source, lamp, wheel = -1) {
     const key = source.name + (lamp ? ':' + lamp : wheel < 0 ? '' : ':tire' + wheel);
     if (this.materials.has(key)) return this.materials.get(key);
@@ -263,9 +248,10 @@ export class Jeep {
       if (normal.x < 0) normal.negate(); // toward the driver
       this._column = { centre, normal };
     }
-    const middles = (pattern) => model.bodies.filter((b) => pattern.test(b.name)).map((b) => b.box.getCenter(new THREE.Vector3()));
-    this.lampAt = middles(PARTS.headlightLens);
-    this.tailAt = middles(PARTS.tailLight);
+    const middles = (bodies) => bodies.map((b) => b.box.getCenter(new THREE.Vector3()));
+    this.lenses = this.pieces.flatMap((p) => p.bodies).filter((b) => PARTS.headlightLens.test(b.name));
+    this.lampAt = middles(this.lenses);
+    this.tailAt = middles(model.bodies.filter((b) => PARTS.tailLight.test(b.name)));
     // Where the driver's eyes are: above the driver's seat cushion, behind the wheel.
     const seat = this.pieces.find((p) => PARTS.driverSeat.test(p.component) && p.box.getCenter(new THREE.Vector3()).z > 0);
     const s = seat ? seat.box : null;
@@ -471,7 +457,6 @@ export class Jeep {
       b.shadow.autoUpdate = head && dark > 0.02;
     }
     if (this.tail) this.tail.intensity = (brake ? 1.5 : head ? 0.22 : 0) * dark;
-    if (!head) for (const g of this.glows) g.visible = false;
     const set = (lamp, v) => {
       for (const [k, m] of this.materials) if (k.endsWith(':' + lamp)) m.emissiveIntensity = v;
     };
@@ -570,6 +555,7 @@ export class Jeep {
     for (const m of this.materials.values()) m.dispose();
     this.tread.dispose();
     for (const b of this.beams) b.dispose();
+    for (const g of this.glows) g.dispose();
     this.tail?.dispose();
   }
 }
@@ -618,16 +604,86 @@ function beamTexture() {
   return beamMap;
 }
 
+/**
+ * The glare around a lamp. It arises in the camera, not on the Jeep, so it's laid over the whole picture and is never
+ * cut off by the body. It shows only while the camera can see the lamp: each frame the graphics card is asked
+ * whether anything stands in front of a small unseen disc on the lens. The answer arrives a frame or two later.
+ */
+class Glare {
+  constructor({ box, piece }) {
+    const c = box.getCenter(new THREE.Vector3());
+    this.sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture(), color: 0xffe9c4, blending: THREE.AdditiveBlending, transparent: true, depthTest: false, depthWrite: false, fog: false,
+    }));
+    this.sprite.position.set(box.min.x, c.y, c.z);
+    this.disc = new THREE.Mesh(new THREE.CircleGeometry(0.06, 12), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, transparent: true, fog: false }));
+    this.disc.rotation.y = -Math.PI / 2; // faces the way the lamp shines
+    this.disc.position.copy(this.sprite.position).x -= 0.006;
+    this.sprite.renderOrder = this.disc.renderOrder = 9; // after glass
+    this.disc.onBeforeRender = (renderer, _, camera) => this._ask(renderer.getContext(), camera);
+    this.disc.onAfterRender = () => this._asked();
+    this.sprite.visible = this.disc.visible = false;
+    this.seen = false;
+    this.shown = 0; // eased toward `seen`
+    piece.node.add(this.disc, this.sprite);
+  }
+
+  /** `dark` runs from 0 by day to 1 at night, and is below 0 with the lamps off. It swells as the lamp points at the camera. */
+  update(camera, dt, dark) {
+    this.camera = camera;
+    const { sprite, disc } = this;
+    const eye = camera.position.clone().applyMatrix4(new THREE.Matrix4().copy(sprite.parent.matrixWorld).invert()).sub(sprite.position);
+    const away = eye.length(), facing = dark < 0 ? 0 : Math.max(0, -eye.x / away) ** 3;
+    disc.visible = facing > 0.01;
+    if (!disc.visible) this.seen = false;
+    disc.scale.setScalar(Math.max(1, away / 12)); // stays a few pixels wide from afar
+    this._answer();
+    this.shown += ((this.seen ? 1 : 0) - this.shown) * (1 - Math.exp(-dt * 16));
+    sprite.visible = disc.visible && this.shown > 0.01;
+    sprite.material.opacity = this.shown * facing * (0.22 + 0.6 * dark);
+    sprite.scale.setScalar((0.6 + 0.8 * dark) * (0.5 + 0.5 * facing));
+  }
+
+  _ask(gl, camera) {
+    if (this.waiting || camera !== this.camera) return;
+    if (this.gl !== gl || !gl.isQuery(this.query)) [this.gl, this.query] = [gl, gl.createQuery()];
+    gl.beginQuery(gl.ANY_SAMPLES_PASSED, this.query);
+    this.asking = true;
+  }
+
+  _asked() {
+    if (!this.asking) return;
+    this.gl.endQuery(this.gl.ANY_SAMPLES_PASSED);
+    this.asking = false;
+    this.waiting = true;
+  }
+
+  _answer() {
+    const { gl, query } = this;
+    if (!this.waiting || !gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) return;
+    this.seen = !!gl.getQueryParameter(query, gl.QUERY_RESULT);
+    this.waiting = false;
+  }
+
+  dispose() {
+    this.gl?.deleteQuery(this.query);
+    this.disc.geometry.dispose();
+    this.disc.material.dispose();
+    this.sprite.material.dispose();
+  }
+}
+
 let glowMap;
+/** A small bright middle in a wide, faint veil. Half floats, because eight bits show as rings against the night. */
 function glowTexture() {
   if (glowMap) return glowMap;
-  const n = 64, data = new Uint8Array(n * n * 4);
+  const n = 128, data = new Uint16Array(n * n * 4), mid = (n - 1) / 2, half = THREE.DataUtils.toHalfFloat;
   for (let i = 0; i < n * n; i++) {
-    const r = Math.hypot((i % n) - 31.5, ((i / n) | 0) - 31.5) / 31.5;
-    const v = 255 * Math.max(0, 1 - r) ** 2 * (0.35 + 0.65 * Math.exp(-r * r * 40));
-    data.set([v, v, v, 255], i * 4);
+    const r = Math.hypot((i % n) - mid, ((i / n) | 0) - mid) / mid;
+    const v = half(Math.max(0, 1 - r) ** 2.5 * (0.18 / (1 + 6 * r) + 0.8 * Math.exp(-r * r * 45)));
+    data.set([v, v, v, half(1)], i * 4);
   }
-  glowMap = new THREE.DataTexture(data, n, n);
+  glowMap = new THREE.DataTexture(data, n, n, THREE.RGBAFormat, THREE.HalfFloatType);
   glowMap.magFilter = glowMap.minFilter = THREE.LinearFilter;
   glowMap.needsUpdate = true;
   return glowMap;
@@ -649,18 +705,29 @@ function ghostMaterial() {
 
 /**
  * A cheaper copy of a body, for far away and for shadows: corners that share a small cell
- * and face the same way become one, and triangles that vanish are dropped.
+ * and face the same way become one, and triangles that vanish are dropped. A corner of a broad panel only joins one that
+ * faces almost exactly its way. With the slope of a rounded edge it would put a bright patch across the whole panel.
  */
 function simplify(position, normals, index, first, count, cell) {
-  const slot = new Map(), swap = new Uint32Array(count);
+  const slot = new Map(), swap = new Uint32Array(count), broad = new Uint8Array(count);
+  const wide = (a, b) => {
+    const x = position[a * 3] - position[b * 3], y = position[a * 3 + 1] - position[b * 3 + 1], z = position[a * 3 + 2] - position[b * 3 + 2];
+    return x * x + y * y + z * z > 16 * cell * cell;
+  };
+  for (let i = 0; i < index.length; i += 3) {
+    const a = index[i], b = index[i + 1], c = index[i + 2];
+    if (wide(a, b) || wide(b, c) || wide(c, a)) broad[a - first] = broad[b - first] = broad[c - first] = 1;
+  }
   for (let i = 0; i < count; i++) {
     const v = first + i, x = normals[v * 4], y = normals[v * 4 + 1], z = normals[v * 4 + 2];
     const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
     const facing = ax >= ay && ax >= az ? (x > 0 ? 0 : 1) : ay >= az ? (y > 0 ? 2 : 3) : z > 0 ? 4 : 5;
     const at = (k) => Math.round(position[v * 3 + k] / cell) + 2048;
     const key = ((at(0) * 4096 + at(1)) * 4096 + at(2)) * 6 + facing;
-    let s = slot.get(key);
-    if (s === undefined) slot.set(key, (s = v));
+    if (!slot.has(key)) slot.set(key, []);
+    const same = slot.get(key);
+    let s = same.find((o) => !broad[i] || x * normals[o * 4] + y * normals[o * 4 + 1] + z * normals[o * 4 + 2] > 0.995 * 127 * 127);
+    if (s === undefined) same.push((s = v));
     swap[i] = s;
   }
   const out = new Uint32Array(index.length);

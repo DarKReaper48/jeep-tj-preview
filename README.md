@@ -39,6 +39,7 @@ from a plain file.
 
 | Release | Date | What changed | Jeep shown |
 | --- | --- | --- | --- |
+| 5.1 | 25 December 2026 | Fixed: the glare of the headlights cut through the grille, hood and fenders, and bright patches showed on the doors and other panels from a distance | Version 36 |
 | 5 | 25 December 2026 | A cleaner screen: only the driving controls, 4-Lo and Lockers stay on it. A Navigate menu with a map, auto drive and waypoints, which asks before it switches trails. A photo mode that stops time, with the time of day, steering, Inspect and a Save picture button. Tire pressure and sound moved to Settings. Shadows with detail in them instead of black, headlights without a hard edge, and no more flicker on phones while driving | Version 36 |
 | 4 | 25 December 2026 | A second trail: the real Pritchett Canyon near Moab, 6.9 km, from a laser survey, with a trail picker. Tires with a 5 to 35 psi slider and tread that wraps over rocks. Engine, gravel, door and suspension sounds, with a Start engine button and a tuner. Fixed: a dark patch in the headlight beam at night | Version 36 |
 | 3 | 24 December 2026 | New export of the Jeep. The picture stays sharper when the browser slows the page down | Version 36 |
