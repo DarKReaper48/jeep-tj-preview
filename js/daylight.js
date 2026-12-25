@@ -1,5 +1,6 @@
 // The time of day. One real place, photographed nine times between dawn and dusk, gives the
 // landscape, the colour of the sky and the light levels; the sun moves along its true path between them.
+// Somewhere else (`place`) can borrow that sky: it has its own sun path, and its landscape is really there.
 import * as THREE from 'three';
 import { loadTexture } from './assets.js';
 
@@ -22,15 +23,20 @@ const NU = 64, NV = 32;
 
 /** GLSL: the clear sky in a direction, and the ridge in front of it. */
 const SKY = `
-uniform sampler2D uTable, uRidge, uLandA, uLandB;
-uniform vec3 uSunA, uSunB, uSkyA, uSkyB, uGainA, uGainB;
+uniform sampler2D uTable;
+uniform vec3 uSunA, uSunB, uSkyA, uSkyB;
 uniform vec2 uRow;
 vec3 fromTable(vec3 d, vec3 s, float row) {
   float g = 2.0 * asin(min(1.0, 0.5 * length(d - s)));
   vec2 p = vec2(sqrt(g / 3.14159265) * 63.0, sqrt(asin(clamp(d.y, 0.0, 1.0)) / 1.57079633) * 31.0) + 0.5;
   return texture2D(uTable, vec2(p.x / 64.0, (p.y + row * 32.0) / 288.0)).rgb;
 }
-vec3 skyAt(vec3 d) { return uSkyA * fromTable(d, uSunA, uRow.x) + uSkyB * fromTable(d, uSunB, uRow.y); }
+vec3 skyAt(vec3 d) { return uSkyA * fromTable(d, uSunA, uRow.x) + uSkyB * fromTable(d, uSunB, uRow.y); }`;
+
+/** GLSL: the photographed landscape in front of it. */
+const PHOTOGRAPHS = `
+uniform sampler2D uRidge, uLandA, uLandB;
+uniform vec3 uGainA, uGainB;
 vec3 unpackLight(vec3 s) { s = pow(s, vec3(2.2)); return s / max(vec3(0.004), 1.0 - s); }
 /** Landscape colour, with how solid it is in alpha. */
 vec4 landAt(vec3 d) {
@@ -48,17 +54,35 @@ vec4 landAt(vec3 d) {
   return vec4(c, solid);
 }`;
 
+/** GLSL: canyon walls all round, only for reflections. Those facing the sun are bright. */
+const WALLS = `
+uniform sampler2D uHorizon;
+uniform vec3 uWallSun, uWallSky, uSunSide;
+vec4 landAt(vec3 d) {
+  float top = texture2D(uHorizon, vec2(atan(d.z, d.x) / 6.2831853 + 0.5, 0.5)).r;
+  float beds = 0.85 + 0.3 * sin(d.y * 70.0 + 3.0 * sin(d.x * 9.0)) * sin(d.y * 23.0);
+  return vec4((uWallSun * max(0.0, 0.15 - 0.85 * dot(normalize(d.xz), normalize(uSunSide.xz + 1e-4))) + uWallSky) * beds, smoothstep(top + 0.012, top - 0.012, d.y));
+}`;
+
+/** GLSL: nothing but haze below the horizon. */
+const HAZE = 'uniform vec3 uBelow; vec4 landAt(vec3 d) { return vec4(uBelow, smoothstep(0.004, -0.02, d.y)); }';
+
 export class Daylight {
-  static async load(renderer, { lite = false } = {}) {
+  static async load(renderer, { lite = false, place = null } = {}) {
     const [data, ridge] = await Promise.all([
       fetch('scene/sky/sky.json').then((r) => (r.ok ? r.json() : Promise.reject(new Error('The sky could not be loaded.')))),
-      loadTexture(renderer, 'scene/sky/ridge.webp', { wrap: true }),
+      place ? null : loadTexture(renderer, 'scene/sky/ridge.webp', { wrap: true }),
     ]);
-    return new Daylight(renderer, data, ridge, lite);
+    return new Daylight(renderer, data, ridge, lite, place);
   }
 
-  constructor(renderer, data, ridge, lite) {
+  /** `place` is { lat, dec, ground, rock }: where on Earth and when in the year (degrees), and the colours the light bounces off. */
+  constructor(renderer, data, ridge, lite, place = null) {
     this.renderer = renderer;
+    this.place = place;
+    const { lat, dec, north } = place ? { ...place, north: -90 - TURN } : data.path; // north is up the map, toward -Z
+    this.path = { lat, dec, turn: north + TURN };
+    this.bounce = new THREE.Vector3(); // light coming off rock walls
     this.data = data;
     this.lite = lite;
     this.times = data.times;
@@ -82,7 +106,8 @@ export class Daylight {
       uGainA: { value: new THREE.Vector3() }, uGainB: { value: new THREE.Vector3() },
       uRow: { value: new THREE.Vector2() },
       uSun: { value: new THREE.Vector4() }, uMoon: { value: new THREE.Vector4() }, uSunColour: { value: new THREE.Color() },
-      uStars: { value: 0 }, uFloor: { value: new THREE.Vector3() },
+      uStars: { value: 0 }, uFloor: { value: new THREE.Vector3() }, uBelow: { value: this.haze },
+      uHorizon: { value: this._horizon() }, uWallSun: { value: new THREE.Vector3() }, uWallSky: { value: new THREE.Vector3() }, uSunSide: { value: this.direction },
     };
     this._dome();
     this._mirror();
@@ -103,13 +128,22 @@ export class Daylight {
     return tex;
   }
 
+  /** Sine of how high the walls stand in 64 directions, from west round by north. */
+  _horizon() {
+    this.walls = new THREE.DataTexture(new Uint8Array(64), 64, 1, THREE.RedFormat);
+    this.walls.magFilter = this.walls.minFilter = THREE.LinearFilter;
+    this.walls.wrapS = THREE.RepeatWrapping;
+    this.walls.needsUpdate = true;
+    return this.walls;
+  }
+
   _dome() {
     const material = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: this.uniforms,
       vertexShader: 'varying vec3 vD; void main() { vD = position; vec4 p = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0); gl_Position = vec4(p.xy, p.w * 0.999999, p.w); }',
-      fragmentShader: `varying vec3 vD; ${SKY}
+      fragmentShader: `varying vec3 vD; ${SKY} ${this.place ? HAZE : PHOTOGRAPHS}
         uniform vec4 uSun, uMoon; uniform vec3 uSunColour; uniform float uStars;
         float hash(vec3 p) { p = fract(p * vec3(0.1031, 0.103, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
         void main() {
@@ -151,7 +185,7 @@ export class Daylight {
       side: THREE.BackSide,
       uniforms: this.uniforms,
       vertexShader: 'varying vec3 vD; void main() { vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-      fragmentShader: `varying vec3 vD; ${SKY} uniform vec3 uFloor;
+      fragmentShader: `varying vec3 vD; ${SKY} ${this.place ? WALLS : PHOTOGRAPHS} uniform vec3 uFloor;
         void main() {
           vec3 d = normalize(vD);
           vec4 land = landAt(d);
@@ -167,15 +201,16 @@ export class Daylight {
 
   /** Direction to the sun at an hour, in the trail's frame. */
   sunAt(hour, out = new THREE.Vector3()) {
-    const { lat, dec, north } = this.data.path, h = (hour - 12) * 15 * RAD, a = lat * RAD, b = dec * RAD;
+    const { lat, dec, turn } = this.path, h = (hour - 12) * 15 * RAD, a = lat * RAD, b = dec * RAD;
     const s = Math.sin(a) * Math.sin(b) + Math.cos(a) * Math.cos(b) * Math.cos(h);
     const from = Math.atan2(-Math.cos(b) * Math.sin(h), Math.cos(a) * Math.sin(b) - Math.sin(a) * Math.cos(b) * Math.cos(h));
-    const az = from + (north + TURN) * RAD, c = Math.sqrt(1 - s * s);
+    const az = from + turn * RAD, c = Math.sqrt(1 - s * s);
     return out.set(c * Math.cos(az), s, c * Math.sin(az));
   }
 
   /** Height of the ridge toward a direction, in degrees. */
   ridgeAt(d) {
+    if (this.place) return 0; // real ground hides the sun there
     const k = this.data.skyline, u = ((Math.atan2(d.z, d.x) / (2 * Math.PI) + 0.5 - TURN / 360) % 1) + 1;
     return k[Math.floor(u * k.length) % k.length];
   }
@@ -231,6 +266,7 @@ export class Daylight {
 
   /** Put up the landscape photographs for the current time, fetching them if needed. */
   _show() {
+    if (this.place) return;
     const { a, b, mix, night } = this.side, u = this.uniforms, next = clamp(b + (night ? 0 : 1), 0, this.times.length - 1);
     const N = this._land(next), A = this._land(a), B = this._land(b);
     const gain = (v, k, moonlit) => (moonlit ? v.fromArray(MOON.land).multiplyScalar(k) : v.setScalar(k));
@@ -278,7 +314,7 @@ export class Daylight {
 
   /** Resolves once the landscape for the current time is up. */
   ready() {
-    return Promise.all([this._land(this.side.a).ready, this._land(this.side.b).ready]);
+    return this.place ? Promise.resolve() : Promise.all([this._land(this.side.a).ready, this._land(this.side.b).ready]);
   }
 
   /** The sky's colour in a direction, worked out here rather than on the graphics card. */
@@ -342,7 +378,7 @@ export class Daylight {
     }
     // Sunlight and sky coming back up off the ground.
     const lit = this.strength * Math.max(0, this.direction.y), col = [this.colour.r, this.colour.g, this.colour.b];
-    const floor = EARTH.map((e, k) => (e * (lit * col[k] + sky[k])) / Math.PI);
+    const floor = (this.place?.ground ?? EARTH).map((e, k) => (e * (lit * col[k] + sky[k])) / Math.PI);
     this.uniforms.uFloor.value.fromArray(floor);
     for (const [x, y, z] of dirs) {
       if (y >= 0) continue;
@@ -353,6 +389,15 @@ export class Daylight {
     const luma = (v) => 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2], dim = Math.min(1, (1.6 * luma(floor) * hazed) / (luma(haze) + 1e-6));
     this.haze.setRGB(...haze.map((v) => (v * dim) / Math.max(1, hazed)));
     this.level = luma(sky);
+    if (this.place) {
+      // Rock walls: some of them in the sun, all of them under about half the sky.
+      const { rock } = this.place, u = this.uniforms;
+      u.uWallSun.value.fromArray(rock.map((v, k) => (v * this.strength * col[k]) / Math.PI));
+      u.uWallSky.value.fromArray(rock.map((v, k) => (v * 0.6 * sky[k]) / Math.PI));
+      this.bounce.fromArray(rock.map((v, k) => v * (0.45 * this.strength * col[k] + 0.5 * sky[k])));
+      // Rock lit by rock lit by rock: more light finds its way into the shade than off a hilltop.
+      for (const v of sh) v.multiplyScalar(1.45);
+    }
     // A camera opens up as the light fades, though not all the way, so evening still looks like evening.
     this.exposure = clamp(0.95 * (4.4 / (this.strength * Math.max(0.22, this.direction.y) + this.level)) ** 0.4, 0.9, 2.3);
   }
@@ -363,6 +408,14 @@ export class Daylight {
     this._mirrorTarget = this.pmrem.fromScene(this.mirror, 0, 0.1, 100, { size: this.lite ? 128 : 256 });
     was?.dispose();
     return this._mirrorTarget.texture;
+  }
+
+  dispose() {
+    const u = this.uniforms;
+    for (const { texture } of this.lands.values()) texture?.dispose();
+    this.lands.clear(); // those still on their way are let go when they arrive
+    for (const t of [u.uTable.value, u.uRidge.value, u.uLandA.value, this.walls, this._mirrorTarget, this.pmrem, this.dome.material, this.dome.geometry]) t?.dispose();
+    for (const m of this.mirror.children) [m.material, m.geometry].forEach((x) => x.dispose());
   }
 }
 

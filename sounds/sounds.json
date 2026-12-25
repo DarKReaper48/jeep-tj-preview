@@ -1,0 +1,14 @@
+{
+  "engine-start": { "file": null, "gain": 1 },
+  "engine-idle": { "file": null, "gain": 1, "rpm": 700 },
+  "engine-1500": { "file": null, "gain": 1, "rpm": 1500 },
+  "engine-2500": { "file": null, "gain": 1, "rpm": 2500 },
+  "engine-4000": { "file": null, "gain": 1, "rpm": 4000 },
+  "engine-stop": { "file": null, "gain": 1 },
+  "door-open": { "file": null, "gain": 1 },
+  "door-close": { "file": null, "gain": 1 },
+  "hood-open": { "file": null, "gain": 1 },
+  "hood-close": { "file": null, "gain": 1 },
+  "gravel": { "file": null, "gain": 1 },
+  "suspension": { "file": null, "gain": 1 }
+}

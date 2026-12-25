@@ -17,7 +17,7 @@ export const VIEWS = {
 
 export class CameraRig {
   constructor(aspect, terrain) {
-    this.camera = new THREE.PerspectiveCamera(42, aspect, 0.06, 420);
+    this.camera = new THREE.PerspectiveCamera(42, aspect, 0.06, terrain.sight ?? 420);
     this.terrain = terrain;
     this.view = 'chase';
     this.look = { yaw: 0, pitch: 0, zoom: 1 };
@@ -141,9 +141,10 @@ export class CameraRig {
       const yaw = this.heading + v.yaw + this.look.yaw, pitch = v.pitch + this.look.pitch, d = this.distance;
       const back = new THREE.Vector3(Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.sin(yaw) * Math.cos(pitch));
       goal.position.copy(this.anchor).addScaledVector(back, d);
+      if (this.terrain.steep) this._clear(goal.position, back, dt);
       // Stay above the ground.
       const floor = this.terrain.heightAt(goal.position.x, goal.position.z) + 0.22;
-      if (floor > -20) goal.position.y = Math.max(goal.position.y, floor);
+      if (floor > -20 || this.terrain.steep) goal.position.y = Math.max(goal.position.y, floor);
       goal.turn.setFromRotationMatrix(new THREE.Matrix4().lookAt(goal.position, this.anchor, UP));
     }
     this.blend = this.started ? Math.max(0, this.blend - dt / 0.75) : 0;
@@ -158,6 +159,22 @@ export class CameraRig {
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
     this.started = true;
+  }
+
+  /** Come closer when a canyon wall is in the way, and ease back out once it is not. */
+  _clear(position, back, dt) {
+    const d = this.distance, T = this.terrain, p = new THREE.Vector3();
+    let free = 1;
+    for (let k = 3; k <= 14; k++) {
+      p.copy(this.anchor).addScaledVector(back, (d * k) / 14);
+      const over = p.y + 0.1 * k * back.y - T.ground(p.x, p.z);
+      if (over > -0.55 * (k / 14)) continue; // low ground only lifts the camera a little
+      free = (k - 1) / 14;
+      break;
+    }
+    free = Math.max(0.3, free);
+    this.near = !this.started || free < (this.near ?? 1) ? free : this.near + (free - this.near) * (1 - Math.exp(-dt * 1.2));
+    position.copy(this.anchor).addScaledVector(back, d * this.near);
   }
 
   /** Metres covered by one screen pixel at the Jeep. */

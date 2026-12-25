@@ -7,12 +7,10 @@
 //
 // Model frame: metres, X rearward, Y up, Z to the driver's side (left). Forward is -X.
 
+import { ANGLE, COS, ROWS, SIN, SPOKES, Tire, inflate } from './tire.js';
+
 const G = 9.81;
-const SPOKES = 33; // per strip, from -100 to +100 degrees around straight down
-const STRIPS = 3; // across the tread
-const SPOKE_STEP = (200 / (SPOKES - 1)) * (Math.PI / 180);
-const SPOKE_SIN = Array.from({ length: SPOKES }, (_, i) => Math.sin(-100 * Math.PI / 180 + i * SPOKE_STEP));
-const SPOKE_COS = Array.from({ length: SPOKES }, (_, i) => Math.cos(-100 * Math.PI / 180 + i * SPOKE_STEP));
+const RIM_GAP = 0.15; // the tire can be pushed in this far before it starts to pinch on the wheel, in metres
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -186,7 +184,8 @@ class Wheel {
     this.r0 = sub(spec.centre, axle.centre);
     this.kingpin = spec.kingpin ? sub(spec.kingpin, axle.centre) : null;
     this.radius = spec.radius;
-    this.width = spec.width;
+    this.width = spec.width; // what the drums and cones feel
+    this.tire = new Tire(spec.radius);
     this.left = spec.centre[2] > 0;
     this.axle = axle;
     this.front = front;
@@ -200,7 +199,6 @@ class Wheel {
     this.slipSpeed = 0;
     this.squash = 0;
     this.contact = [0, 0, 0];
-    this.deflection = new Float64Array(SPOKES * STRIPS);
     this.centre = [0, 0, 0]; // world
     this.F = [0, 0, 0];
     this.M = [0, 0, 0];
@@ -248,6 +246,8 @@ export class VehicleSim {
     this.w = [0, 0, 0]; // body frame
     this.R = new Float64Array(9);
     this.controls = { steer: 0, throttle: 0, brake: 0, reverse: false, hold: true };
+    this.powered = true;
+    this.tach = 0;
     this.lowRange = true;
     this.lockers = false;
     this.steer = 0;
@@ -256,7 +256,14 @@ export class VehicleSim {
     this.time = 0;
     this._M = new Float64Array(100);
     this._Q = new Float64Array(10);
+    this.setPressure(params.tire.pressure);
     this._updateRotation();
+  }
+
+  /** Air all four tires up or down, in psi. */
+  setPressure(psi) {
+    if (this.air?.psi === psi) return;
+    this.air = inflate(psi, this.p.tire, this.wheels[0].radius);
   }
 
   _updateRotation() {
@@ -325,7 +332,7 @@ export class VehicleSim {
     for (const w of this.wheels) {
       w.spin = 0;
       w.bx = w.by = 0;
-      w.deflection.fill(0);
+      w.tire.reset();
     }
   }
 
@@ -341,8 +348,13 @@ export class VehicleSim {
     return { pitch: Math.asin(clamp(f[1], -1, 1)), roll: Math.atan2(-left[1], this.R[4]) };
   }
 
-  /** What the dash shows: engine rpm, and mph from the wheels like a real speedometer. */
-  get tach() {
+  /** Torque at the wheels with the converter stalled, Nm. */
+  get stallTorque() {
+    return this.lowRange ? 10500 : 5400;
+  }
+
+  /** RPM target from wheel speed, transfer case and throttle. */
+  get drivenRpm() {
     const share = Math.abs(this._meanSpin()) / this._topSpin();
     return 700 + 3400 * Math.min(1.1, share) + 250 * this.controls.throttle;
   }
@@ -399,79 +411,61 @@ export class VehicleSim {
 
   _tire(w, C, a, V, W, dt) {
     // C centre, a hub axis (to the left), V centre velocity, W axle angular velocity: all world.
-    const world = this.world;
-    const p = this.p;
-    const F = w.F, M = w.M;
+    const { world, air } = this, { tire, F, M } = w;
     F[0] = F[1] = F[2] = M[0] = M[1] = M[2] = 0;
     w.load = 0;
     const inv = 1 / Math.sqrt(Math.max(1e-6, 1 - a[1] * a[1]));
     const d0 = [a[1] * a[0] * inv, (a[1] * a[1] - 1) * inv, a[1] * a[2] * inv]; // down, in the wheel plane
     const e0 = cross(d0, a); // forward, in the wheel plane
+    const touching = tire.feel(world, C, a, d0, e0);
+    if (touching) tire.settle();
     const hits = this._hits || (this._hits = []);
     let count = 0, total = 0;
-    let slipLong = 0, slipLat = 0, squash = 0;
-    const k = (p.tireRate * SPOKE_STEP) / STRIPS;
-    const spinRel = w.spin;
-    for (let s = 0; s < STRIPS; s++) {
-      const off = (s - 1) * w.width * 0.36;
-      const R = w.radius - (s === 1 ? 0 : 0.007);
-      const cx = C[0] + a[0] * off, cy = C[1] + a[1] * off, cz = C[2] + a[2] * off;
-      for (let i = 0; i < SPOKES; i++) {
-        const dx = SPOKE_COS[i] * d0[0] + SPOKE_SIN[i] * e0[0];
-        const dy = SPOKE_COS[i] * d0[1] + SPOKE_SIN[i] * e0[1];
-        const dz = SPOKE_COS[i] * d0[2] + SPOKE_SIN[i] * e0[2];
-        let t = R;
-        let gap = cy + t * dy - world.heightAt(cx + t * dx, cz + t * dz);
-        if (gap >= 0) continue;
-        // Walk back along the spoke to where the tread meets the ground.
-        const min = R * 0.55;
-        let prev = gap, tp = t;
-        while (gap < 0 && t > min) {
-          tp = t;
-          prev = gap;
-          t -= 0.02;
-          gap = cy + t * dy - world.heightAt(cx + t * dx, cz + t * dz);
-        }
-        if (gap > 0) t += ((tp - t) * gap) / (gap - prev);
-        const defl = R - t;
-        const px = cx + t * dx, py = cy + t * dy, pz = cz + t * dz;
-        const n = world.normalAt(px, pz);
-        const facing = -(n[0] * dx + n[1] * dy + n[2] * dz);
-        if (facing <= 0.02) continue;
-        // Velocity of the carcass here, without spin.
-        const rx = px - C[0], ry = py - C[1], rz = pz - C[2];
-        const ux = V[0] + W[1] * rz - W[2] * ry;
-        const uy = V[1] + W[2] * rx - W[0] * rz;
-        const uz = V[2] + W[0] * ry - W[1] * rx;
-        const closing = -(ux * n[0] + uy * n[1] + uz * n[2]);
-        let load = k * defl * facing;
-        if (defl > 0.13) load += k * 6 * (defl - 0.13) * facing;
-        load += k * 0.008 * closing * Math.min(1, defl / 0.01);
-        if (load <= 0) continue;
-        // Tread directions at this spot: along the ground, and across it.
-        let lx = n[1] * a[2] - n[2] * a[1], ly = n[2] * a[0] - n[0] * a[2], lz = n[0] * a[1] - n[1] * a[0];
-        const ln = 1 / Math.max(1e-6, Math.hypot(lx, ly, lz));
-        lx *= -ln; ly *= -ln; lz *= -ln; // forward
-        const sx = n[1] * lz - n[2] * ly, sy = n[2] * lx - n[0] * lz, sz = n[0] * ly - n[1] * lx; // to the left
-        const h = hits[count] || (hits[count] = new Float64Array(14));
-        count++;
-        h[0] = rx; h[1] = ry; h[2] = rz;
-        h[3] = load;
-        h[4] = n[0]; h[5] = n[1]; h[6] = n[2];
-        h[7] = lx; h[8] = ly; h[9] = lz;
-        h[10] = sx; h[11] = sy; h[12] = sz;
-        total += load;
-        // Tread speed over the ground: the spin carries the contact point backwards.
-        const tx = spinRel * (a[1] * rz - a[2] * ry), ty = spinRel * (a[2] * rx - a[0] * rz), tz = spinRel * (a[0] * ry - a[1] * rx);
-        slipLong += load * ((ux + tx) * lx + (uy + ty) * ly + (uz + tz) * lz);
-        slipLat += load * (ux * sx + uy * sy + uz * sz);
-        squash = Math.max(squash, defl);
-      }
+    let slipLong = 0, slipLat = 0, squash = 0, middle = 0;
+    for (let n = 0; touching && n < tire.push.length; n++) {
+      if (!tire.push[n]) continue;
+      const i = n % SPOKES, row = (n / SPOKES) | 0, defl = tire.depth[n], t = tire.rowRadius(row) - defl;
+      const dx = COS[i] * d0[0] + SIN[i] * e0[0], dy = COS[i] * d0[1] + SIN[i] * e0[1], dz = COS[i] * d0[2] + SIN[i] * e0[2];
+      const rx = a[0] * ROWS[row] + t * dx, ry = a[1] * ROWS[row] + t * dy, rz = a[2] * ROWS[row] + t * dz;
+      const g = tire.facing(world, n, C[0] + rx, C[2] + rz), nx = tire.normal[g], ny = tire.normal[g + 1], nz = tire.normal[g + 2];
+      const facing = -(nx * dx + ny * dy + nz * dz);
+      if (facing <= 0.02) continue;
+      // Velocity of the carcass here, without spin.
+      const ux = V[0] + W[1] * rz - W[2] * ry;
+      const uy = V[1] + W[2] * rx - W[0] * rz;
+      const uz = V[2] + W[0] * ry - W[1] * rx;
+      const closing = -(ux * nx + uy * ny + uz * nz);
+      let load = air.spring * (tire.push[n] + 0.008 * closing * Math.min(1, defl / 0.01)) * facing;
+      // The sidewall folds flat against the rim.
+      const pinch = defl - RIM_GAP;
+      if (pinch > 0) load += (120000 * pinch * (1 + pinch * 40) + 1500 * Math.max(0, closing)) * facing;
+      if (load <= 0) continue;
+      // Tread directions at this spot: along the ground, and across it.
+      let lx = ny * a[2] - nz * a[1], ly = nz * a[0] - nx * a[2], lz = nx * a[1] - ny * a[0];
+      const ln = 1 / Math.max(1e-6, Math.hypot(lx, ly, lz));
+      lx *= -ln; ly *= -ln; lz *= -ln; // forward
+      const sx = ny * lz - nz * ly, sy = nz * lx - nx * lz, sz = nx * ly - ny * lx; // to the left
+      const h = hits[count] || (hits[count] = new Float64Array(13));
+      count++;
+      h[0] = rx; h[1] = ry; h[2] = rz;
+      h[3] = load;
+      h[4] = nx; h[5] = ny; h[6] = nz;
+      h[7] = lx; h[8] = ly; h[9] = lz;
+      h[10] = sx; h[11] = sy; h[12] = sz;
+      total += load;
+      middle += load * ANGLE[i];
+      // Tread speed over the ground: the spin carries the contact point backwards.
+      const tx = w.spin * (a[1] * rz - a[2] * ry), ty = w.spin * (a[2] * rx - a[0] * rz), tz = w.spin * (a[0] * ry - a[1] * rx);
+      slipLong += load * ((ux + tx) * lx + (uy + ty) * ly + (uz + tz) * lz);
+      slipLat += load * (ux * sx + uy * sy + uz * sz);
+      squash = Math.max(squash, defl);
     }
     w.squash = squash;
     if (!count) {
       w.bx *= 0.9;
       w.by *= 0.9;
+      tire.shift[0] *= 0.9;
+      tire.shift[1] *= 0.9;
       w.slip = w.slipSpeed = 0;
       return;
     }
@@ -480,10 +474,14 @@ export class VehicleSim {
     const slide = Math.hypot(slipLong, slipLat);
     const rolling = Math.abs(V[0] * e0[0] + V[1] * e0[1] + V[2] * e0[2]);
     // Tread blocks shear like springs, then let go at the friction limit.
-    const decay = slide / 0.014 + rolling / 0.17;
-    w.bx = (w.bx - (dt * slipLong) / 0.014) / (1 + dt * decay);
-    w.by = (w.by - (dt * slipLat) / 0.02) / (1 + dt * decay);
-    const limit = p.grip * total;
+    const long = 0.014 * air.give, lat = 0.02 * air.give;
+    const decay = slide / long + rolling / 0.17;
+    w.bx = (w.bx - (dt * slipLong) / long) / (1 + dt * decay);
+    w.by = (w.by - (dt * slipLat) / lat) / (1 + dt * decay);
+    tire.shift[0] = clamp(w.bx, -1, 1) * long;
+    tire.shift[1] = clamp(w.by, -1, 1) * lat;
+    tire.middle = middle / total;
+    const limit = air.grip * total;
     let fx = limit * w.bx - 3600 * slipLong * Math.min(1, total / 4000);
     let fy = limit * w.by - 3600 * slipLat * Math.min(1, total / 4000);
     const f = Math.hypot(fx, fy);
@@ -520,7 +518,7 @@ export class VehicleSim {
     const I = p.wheelInertia;
     const mean = this._meanSpin();
     const top = this._topSpin();
-    const stall = this.lowRange ? 10500 : 5400;
+    const stall = this.stallTorque;
     const dir = c.reverse ? -1 : 1;
     const turning = mean * dir;
     let torque = 0;
@@ -531,10 +529,11 @@ export class VehicleSim {
     } else {
       torque = -clamp(mean / 1.2, -1, 1) * (this.lowRange ? 1500 : 420); // engine braking
     }
+    if (!this.powered) torque = 0;
     this.engine = torque;
     const before = this.wheels.map((w) => w.spin);
     const next = this.wheels.map((w, i) => {
-      const drag = 0.022 * w.load * w.radius * clamp(w.spin / 0.4, -1, 1);
+      const drag = this.air.drag * w.load * w.radius * clamp(w.spin / 0.4, -1, 1);
       return w.spin + ((ground[i] + torque / 4 - drag) / I) * dt;
     });
     // Brakes can only slow a wheel, never turn it.

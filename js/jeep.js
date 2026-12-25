@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { planeOf, readModel, readRig, verticesOf } from './model.js';
 import { FINISH, GAUGES, NO_SHADOW, PARTS, SHELL, VEHICLE } from './config.js';
+import { Tread } from './tread.js';
 
 const V = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1);
@@ -47,6 +48,8 @@ export class Jeep {
     this.xray = false;
     this.hidden = new Set();
     this._owners = new Map();
+    this.wheels = [rig.wheels.frontL, rig.wheels.frontR, rig.wheels.rearL, rig.wheels.rearR]; // as the simulator has them
+    this.tread = new Tread(this.wheels);
     this._ghost = ghostMaterial();
     // Drawn first, so only the nearest layer of the shell shows.
     this._ghostDepth = ghostMaterial();
@@ -116,8 +119,9 @@ export class Jeep {
     }
   }
 
-  _material(source, lamp) {
-    const key = source.name + (lamp ? ':' + lamp : '');
+  /** `wheel` is set for the tire on one of the four wheels, which changes shape. */
+  _material(source, lamp, wheel = -1) {
+    const key = source.name + (lamp ? ':' + lamp : wheel < 0 ? '' : ':tire' + wheel);
     if (this.materials.has(key)) return this.materials.get(key);
     const f = FINISH[source.name] ?? {};
     const glass = source.transparent;
@@ -140,6 +144,7 @@ export class Jeep {
       m.emissiveIntensity = 0;
     }
     this.outdoors.light(m, { own: true, key: glass ? 'glass' : '' });
+    if (wheel >= 0) this.tread.bend(m, wheel);
     this.materials.set(key, m);
     return m;
   }
@@ -157,10 +162,10 @@ export class Jeep {
       const piece = { ...g, node: new THREE.Group(), bodies: [], meshes: [], box: new THREE.Box3() };
       piece.node.matrixAutoUpdate = false;
       piece.node.name = g.path;
-      const byMaterial = new Map();
+      const byMaterial = new Map(), wheel = this.wheels.findIndex((w) => w.id === g.owner);
       for (const b of g.list) {
         const lamp = LAMPS.find((l) => PARTS[l].test(b.name));
-        const m = this._material(b.material, lamp);
+        const m = this._material(b.material, lamp, PARTS.tire.test(b.name) ? wheel : -1);
         if (!byMaterial.has(m)) byMaterial.set(m, []);
         byMaterial.get(m).push(b);
         piece.box.union(b.box);
@@ -203,6 +208,7 @@ export class Jeep {
         mesh.castShadow = !material.transparent && !NO_SHADOW.test(g.path);
         mesh.receiveShadow = !material.transparent;
         if (material.transparent) mesh.renderOrder = 2;
+        if (wheel >= 0 && PARTS.tire.test(list[0].name)) mesh.customDepthMaterial = this.tread.shadow(wheel);
         // One index buffer holds every level; the draw range picks one just before each draw.
         mesh.onBeforeRender = () => this._use(mesh, this.level);
         mesh.onBeforeShadow = () => this._use(mesh, 2);
@@ -288,6 +294,12 @@ export class Jeep {
     return id === 'hardtop' ? this.pieces.some((p) => p.owner === 'hardtop') : id in this.rig.hinges;
   }
 
+  /** Radians from closed including free swing, or metres of hardtop lift. */
+  travel(id) {
+    const h = this.rig.hinges[id];
+    return (h ? Math.abs(h.open) : 1.7) * ease(this.open[id] ?? 0) + (this.swing[id]?.a ?? 0);
+  }
+
   /** Ease hinges toward their targets. `kick` is the body's acceleration, so open doors swing. */
   animate(dt, kick = [0, 0, 0]) {
     const speeds = { hood: 1.5, doorL: 1.7, doorR: 1.7, carrier: 0.9, tailgate: 1.1, liftgate: 1.2, hardtop: 0.75 };
@@ -328,6 +340,7 @@ export class Jeep {
       M.set('axle.' + end, axle[end]);
     }
     const knuckle = {};
+    const fall = new THREE.Vector3(-state.R[3], -state.R[4], -state.R[5]);
     state.wheels.forEach((w, i) => {
       const end = i < 2 ? 'front' : 'rear', side = i % 2 ? 'R' : 'L';
       const spec = rig.wheels[end + side];
@@ -337,7 +350,9 @@ export class Jeep {
         m = knuckle[side];
         M.set('knuckle.' + side, m);
       }
-      M.set(spec.id, m.clone().multiply(turnAbout(V(spec.centre), Z, w.angle % (Math.PI * 2))));
+      const placed = m.clone().multiply(turnAbout(V(spec.centre), Z, w.angle % (Math.PI * 2)));
+      M.set(spec.id, placed);
+      this.tread.read(i, w.tire, placed, fall);
     });
     if (this._tie) {
       M.set('tieRod', between(this._tie.L, this._tie.R, this._tie.L.clone().applyMatrix4(knuckle.L), this._tie.R.clone().applyMatrix4(knuckle.R)));
@@ -387,8 +402,7 @@ export class Jeep {
       M.set('shaftAxle.' + s.name, between(b, a, now, a).multiply(turn));
     }
     for (const [name, h] of Object.entries(rig.hinges)) {
-      let angle = h.open * ease(this.open[name]);
-      if (this.swing[name]) angle += this.swing[name].a * Math.sign(h.open);
+      const angle = this.travel(name) * Math.sign(h.open);
       M.set(name, turnAbout(V(h.origin), V(h.axis), angle));
     }
     const off = ease(this.open.hardtop ?? 0);
@@ -442,7 +456,7 @@ export class Jeep {
     this._lit = head;
     this._dark = dark;
     for (const b of this.beams) {
-      b.intensity = head ? (40 + 5200 * dark) * (this.lite ? 1.6 : 1) : 0;
+      b.intensity = head ? (40 + 5200 * dark) * HOT * (this.lite ? 1.6 : 1) : 0;
       b.shadow.autoUpdate = head && dark > 0.02;
     }
     if (this.tail) this.tail.intensity = (brake ? 1.5 : head ? 0.22 : 0) * dark;
@@ -543,6 +557,7 @@ export class Jeep {
     this.object.removeFromParent();
     for (const p of this.pieces) for (const m of p.meshes) m.geometry.dispose();
     for (const m of this.materials.values()) m.dispose();
+    this.tread.dispose();
     for (const b of this.beams) b.dispose();
     this.tail?.dispose();
   }
@@ -563,6 +578,7 @@ function between(a, b, p, q) {
 }
 
 let beamMap;
+const HOT = 1.45; // the most the parts of a beam add up to, so that no spot in it runs past what a texture holds
 /** What a headlight throws on a wall: a bright middle, a wide spread below it and little above. */
 function beamTexture() {
   if (beamMap) return beamMap;
@@ -574,7 +590,7 @@ function beamTexture() {
       const cut = 1 / (1 + Math.exp((v - 0.4 - 1.1 / (1 + Math.exp(-h * 1.2))) * 2.2));
       const stripes = 1 + 0.07 * Math.sin(h * 2.1) + 0.05 * Math.sin(h * 5.3 + 1);
       const spot = bump(h - 0.8, 6) * bump(v + 1.8, 2.1), spread = 0.3 * bump(h, 17) * bump(v + 3.4, 3.8), near = 0.06 * bump(h, 27) * bump(v + 11, 10);
-      const light = ((spot + spread + near) * stripes * cut + 0.006) ** (1 / 2.2) * 255;
+      const light = (((spot + spread + near) * stripes * cut + 0.006) / HOT) ** (1 / 2.2) * 255;
       data.set([light, light, light, 255], (j * n + i) * 4);
     }
   }

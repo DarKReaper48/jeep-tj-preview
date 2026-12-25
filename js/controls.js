@@ -14,7 +14,12 @@ export class Controls {
     this.pad = 0;
     addEventListener('keydown', (e) => {
       // Fields, sliders and open panels keep their own keys, and Space still presses a focused button.
-      if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, select, textarea, dialog')) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      // Keep WASD and shortcuts available when a tuning slider has keyboard focus.
+      // Its arrows still adjust the value, including during an automatic lap.
+      if (e.target.closest?.('#tuner input')) {
+        if (e.code.startsWith('Arrow')) return;
+      } else if (e.target.closest?.('input, select, textarea, dialog')) return;
       if (KEYS[e.code]) {
         if (e.code === 'Space' && e.target.closest?.('button')) return;
         this.down.add(KEYS[e.code]);

@@ -1,20 +1,22 @@
 // Ties it together: the world, the Jeep that came out of Fusion, the controls and the page.
 import * as THREE from 'three';
-import { loadDrum, loadGround, loadPlants, loadRocks } from './assets.js';
+import { loadPlants, loadRocks } from './assets.js';
+import { Tuner } from './audio/tuner.js';
+import { Sound } from './audio/sound.js';
+import { Ignition } from './ignition.js';
 import { CameraRig, VIEWS } from './camera.js';
 import { VEHICLE } from './config.js';
 import { Controls, gestures } from './controls.js';
-import { Daylight, HOURS, clock, isDim, isNight } from './daylight.js';
+import { HOURS, clock, isDim, isNight } from './daylight.js';
 import { TrailDriver } from './driver.js';
 import { Gauges } from './gauges.js';
 import { Jeep } from './jeep.js';
 import { fetchModel, listModels, unpack } from './library.js';
-import { JeepShade, Outdoors } from './light.js';
-import { Props, jeepShapes } from './props.js';
-import { Scenery } from './scenery.js';
+import { JeepShade } from './light.js';
+import { jeepShapes } from './props.js';
 import { VehicleSim } from './sim.js';
 import { Stand } from './stand.js';
-import { PLACES, START, Terrain } from './terrain.js';
+import { TRAILS } from './trails.js';
 
 const $ = (id) => document.getElementById(id);
 const root = document.documentElement;
@@ -34,6 +36,8 @@ const DAY_RATE = 0.28; // hours a second while the day plays
 class App {
   constructor(saved) {
     this.saved = saved;
+    this.sound = new Sound();
+    this.motor = new Ignition();
     this.models = [];
     this.mode = 'drive';
     this.on = Object.fromEntries(TOGGLES.map((t) => [t, saved.on?.[t] ?? t === 'low']));
@@ -42,13 +46,17 @@ class App {
     this.tick = 0;
     this.sinceTouch = 0;
     this.touched = Boolean(saved.on);
-    this.hour = this.hourGoal = saved.hour ?? (saved.on?.night ? HOURS.night : HOURS.start);
-    this.day = saved.day ?? HOURS.start; // where the Night button goes back to
+    const asked = new URLSearchParams(location.search).get('trail'); // so a link can lead straight to one
+    this.trail = [saved.trail, asked].find((t) => Object.hasOwn(TRAILS, t ?? '')) ?? 'hilltop';
+    this.day = saved.day ?? TRAILS[this.trail].hour; // where the Night button goes back to
+    this.hour = this.hourGoal = saved.hour ?? (saved.on?.night ? HOURS.night : this.day);
+    this.psi = this.psiGoal = saved.psi ?? VEHICLE.tire.pressure;
   }
 
   async open() {
     this._renderer();
     this._page();
+    this._signs();
     this.world = this._world();
     this.world.catch(() => {}); // reported by whoever waits for it
     this.models = await listModels();
@@ -68,9 +76,17 @@ class App {
     if (this.saved.view === undefined) this.rig.look.yaw = HERO;
     if (this.saved.mode === 'inspect') this.setMode('inspect');
     hot?.snapshot?.(() => this.snapshot());
+    await this._ready();
+  }
+
+  /** Light the place, build every shader and start drawing. */
+  async _ready() {
     this.progress('Setting the scene, working out the shadows', 0.98);
     await this.daylight.ready();
     this.setHour(this.hour);
+    this.jeep.follow(this.mode === 'inspect' ? this.stand.jeep : this.sim);
+    this.rig.update(0, this.jeep.object.matrix, this.jeep.eye, false);
+    this._surround(true);
     this._clock(0);
     this.outdoors.uniforms.uDust.value = 0.4;
     // Shade the Jeep's corners and build every shader behind the loading screen, without freezing the page.
@@ -79,22 +95,19 @@ class App {
       await new Promise((next) => setTimeout(next));
     }
     if (!this.lost) this.progress('Setting the scene, getting the graphics card ready', 1);
-    this.rig.update(0, this.jeep.object.matrix, this.jeep.eye, false);
     // If this takes too long, start anyway: the rest is built as it comes into view.
     if (!this.lost) await Promise.race([this.renderer.compileAsync(this.scene, this.rig.camera).catch(() => {}), new Promise((next) => setTimeout(next, 20000))]);
     if (this.lost) {
       this.running = false;
       throw new Error(`The graphics driver reset at "${$('loadText').textContent}". Wait two minutes, then try again.`);
     }
-    $('loading').classList.add('done');
-    setTimeout(() => $('loading').remove(), 500);
-    this.last = performance.now();
-    this.renderer.setAnimationLoop((now) => this.frame(now));
+    this.cover = $('loading');
+    this._leave();
   }
 
   snapshot() {
     const h = Math.atan2(-this.sim.R[6], this.sim.R[0]);
-    return { on: this.on, hour: this.hourGoal, day: this.day, mode: this.mode, view: this.mode === 'inspect' ? this.drivingView : this.rig.view, version: this.entry?.version, at: [this.sim.pos[0], this.sim.pos[2], h] };
+    return { on: this.on, hour: this.hourGoal, day: this.day, psi: this.psiGoal, mode: this.mode, view: this.mode === 'inspect' ? this.drivingView : this.rig.view, version: this.entry?.version, trail: this.trail, at: [this.sim.pos[0], this.sim.pos[2], h] };
   }
 
   // ---------------------------------------------------------------- world
@@ -120,30 +133,140 @@ class App {
     });
   }
 
-  /** Fetch the photographs and scans, then lay out the hilltop and its light. */
+  /** Fetch the photographs and scans of the chosen trail, then lay out its ground, scenery and light. */
   async _world() {
-    const { renderer, scene } = this, lite = phone;
+    const { renderer, scene } = this, lite = phone, trail = TRAILS[this.trail];
     this.share = { model: 0, scene: 0 };
     let done = 0;
-    const count = (promise) => promise.then((v) => {
-      this.share.scene += 1 / 5;
+    const count = (promise) => Promise.resolve(promise).then((v) => {
+      this.share.scene += 1 / trail.parts;
       done++;
-      if (this.waiting) this.progress(`Setting the scene, ${done} of 5 parts loaded`, 0.65 + 0.06 * done);
+      if (this.waiting) this.progress(`Setting the scene, ${done} of ${trail.parts} parts loaded`, 0.65 + (0.3 * done) / trail.parts);
       return v;
     });
-    const [daylight, ground, rocks, plants, drum] = await Promise.all([Daylight.load(renderer, { lite }), loadGround({ lite }), loadRocks({ lite }), loadPlants({ lite }), loadDrum()].map(count));
-    this.terrain = new Terrain(rocks.shapes);
-    this.props = new Props(this.terrain);
-    this.daylight = daylight;
-    daylight.set(this.hour);
-    this.outdoors = new Outdoors(renderer, daylight, { lite });
-    this.scenery = new Scenery(this.terrain, this.props, this.outdoors, { ground, rocks, plants, drum }, { lite });
-    this.outdoors.bakeSky();
-    scene.add(daylight.object, this.outdoors.object, this.scenery.object);
-    this.driver = new TrailDriver(this.terrain);
-    this.rig = new CameraRig(1, this.terrain);
+    // Every trail uses the same scanned rocks and plants.
+    this.scans ??= { rocks: loadRocks({ lite }), plants: loadPlants({ lite }) };
+    const world = await trail.open(renderer, { lite, count, ...this.scans });
+    Object.assign(this, world);
+    world.daylight.set(this.hour);
+    if (!world.outdoors.wide) world.outdoors.bakeSky();
+    scene.add(world.daylight.object, world.outdoors.object, world.scenery.object);
+    this.driver = new TrailDriver(world.terrain);
+    this.rig = new CameraRig(1, world.terrain);
+    world.props.onImpact = (prop, at, speed) => this.sound.collision(prop, at, speed, this.rig.camera);
     this.rig.still = calm.matches;
     this._resize();
+  }
+
+  /** Put the trail's name, places and buttons on the page. */
+  _signs() {
+    const trail = TRAILS[this.trail], option = (value, text) => Object.assign(document.createElement('option'), { value, textContent: text });
+    $('trail').replaceChildren(...Object.entries(TRAILS).map(([k, t]) => option(k, t.name)));
+    $('trail').value = this.trail;
+    $('goto').replaceChildren(option('', 'Go to…'), ...Object.entries(trail.places).map(([k, name]) => option(k, name)));
+    $('lap').textContent = trail.drive[0];
+    this._credit();
+    $('view').setAttribute('aria-label', `${trail.about} Drag to look around, tap a door or the hood to open it.`);
+  }
+
+  /** Whose measurements and pictures the trail is made from: on the loading screen, and behind the version button. */
+  _credit() {
+    const { name, credit } = TRAILS[this.trail];
+    $('trailName').textContent = `Trail: ${name}`;
+    for (const id of ['trailCredit', 'loadCredit']) {
+      const line = $(id) ?? this.cover.querySelector(`#${id}`);
+      line.replaceChildren(...credit.map((part) => (typeof part === 'string' ? part : Object.assign(document.createElement('a'), { textContent: part[0], href: part[1], target: '_blank', rel: 'noopener' }))));
+    }
+  }
+
+  /** Move to another trail. The Jeep keeps its open doors, lights and dirt; the clock goes to a good hour there. */
+  async setTrail(name) {
+    if (name === this.trail || !this.running) return;
+    this.renderer.setAnimationLoop(null);
+    this.lap(false);
+    this.ignite(false);
+    if (this.mode === 'inspect') this.setMode('drive');
+    this.settling = false;
+    const old = { trail: this.trail, hour: this.hour, day: this.day }, { cover } = this, night = this.on.night;
+    cover.classList.remove('done', 'failed');
+    $('app').append(cover);
+    this.progress(`On the way to ${TRAILS[name].name}`, 0);
+    this.trail = name;
+    this._credit();
+    this.waiting = true;
+    this.playing = false;
+    this._playButton();
+    this.day = TRAILS[name].hour;
+    this.hour = this.hourGoal = night ? HOURS.night : this.day;
+    const was = { daylight: this.daylight, outdoors: this.outdoors, scenery: this.scenery }, view = this.rig.view;
+    try {
+      await (this.world = this._world());
+    } catch (error) {
+      // Stay where we were.
+      console.error(error);
+      Object.assign(this, old, { hourGoal: old.hour, world: Promise.resolve(), waiting: false });
+      this._signs();
+      this._leave();
+      this.say('That trail could not be loaded. Check the connection and try again.', 8);
+      return;
+    }
+    this.waiting = false;
+    this.progress('Putting the Jeep on the trail', 0.98);
+    await new Promise((next) => setTimeout(next, 30));
+    this.jeep.object.removeFromParent();
+    this.scene.environment = null;
+    for (const o of Object.values(was)) o.object.removeFromParent();
+    const { jeep } = this, { open, explode } = jeep;
+    this.jeep = this.sim = null;
+    await this.use(this.buffer);
+    Object.assign(this.jeep.open, open);
+    this.jeep.explode = explode;
+    for (const t of TOGGLES) if (t !== 'night') this.set(t, this.on[t], true);
+    jeep.dispose();
+    was.scenery.object.traverse((o) => {
+      o.geometry?.dispose();
+      for (const m of [o.material].flat()) m?.dispose();
+      if (o.isInstancedMesh) o.dispose();
+    });
+    was.scenery.dispose?.();
+    was.outdoors.dispose();
+    was.daylight.dispose();
+    this._signs();
+    this.rig.set(view);
+    this.rig.look.yaw = view === 'chase' ? HERO : 0;
+    this.touched = false;
+    this.announced = this.over = null;
+    await this._ready();
+  }
+
+  /** Take the cover off again. */
+  _leave() {
+    const { cover } = this;
+    cover.classList.add('done');
+    setTimeout(() => cover.classList.contains('done') && cover.remove(), 500);
+    this.last = performance.now();
+    this.renderer.setAnimationLoop((now) => this.frame(now));
+  }
+
+  /** In open country the ground, its shadows and what stands on it are laid out round the Jeep as it goes. */
+  _surround(now = false) {
+    const { outdoors, scenery, jeep, rig } = this;
+    if (!outdoors.wide) return;
+    const focus = new THREE.Vector3(1.25, 0.8, 0).applyMatrix4(jeep.object.matrix);
+    outdoors.update(jeep.object.matrix, focus);
+    if (scenery.follow(rig.camera.position, focus, now)) this.stale = { shadows: this.stale?.shadows ?? false, mirror: true };
+    if (now) outdoors.again();
+    outdoors.follow();
+  }
+
+  /** Say what went wrong on the cover, with a way to try again. */
+  _failed(error) {
+    console.error(error);
+    $('loading').classList.add('failed');
+    $('loadText').textContent = error.message || 'The preview could not start.';
+    $('retry').hidden = false;
+    // A model from a file still works once the scene is in.
+    this.world?.then(() => ($('openLocal').hidden = Boolean(this.lost)), () => {});
   }
 
   // ---------------------------------------------------------------- time of day
@@ -228,16 +351,19 @@ class App {
   /** Swap in a model. Everything that moves is worked out again from the new file. */
   async use(buffer) {
     await this.world;
+    this.buffer = buffer;
     const jeep = await Jeep.load(buffer, this.outdoors, { lite: phone });
     const old = this.jeep, was = this.sim;
     this.select(null);
     this.jeep = jeep;
     this.sim = new VehicleSim(jeep.spec, VEHICLE, this.terrain);
+    this.sim.setPressure(this.psi);
     this.stand = new Stand(jeep.spec, VEHICLE, this.terrain);
     this.scene.add(jeep.object);
     if (was) this.sim.place(was.pos[0], was.pos[2], Math.atan2(-was.R[6], was.R[0]), 0.02);
     else {
-      this.sim.place(START.x, START.z, START.heading, 0.02);
+      const { x, z, heading } = this.terrain.places.start;
+      this.sim.place(x, z, heading, 0.02);
       for (let i = 0; i < 1200; i++) this.sim.step(1 / 480);
     }
     this.gauges.portraits(this.renderer, jeep, new VehicleSim(jeep.spec, VEHICLE, this.terrain));
@@ -320,6 +446,7 @@ class App {
   }
 
   _page() {
+    this._audioControls();
     this.gauges = new Gauges($('gauges'));
     for (const t of TOGGLES) this.button(t).addEventListener('click', () => this.set(t, !this.on[t]));
     $('hour').min = HOURS.from;
@@ -337,11 +464,16 @@ class App {
       this._playButton();
       this.touch();
     });
+    this._tires();
     for (const input of document.querySelectorAll('[name="mode"]')) input.addEventListener('change', () => this.setMode(input.value));
     $('lap').addEventListener('click', () => this.lap(!this.auto));
     $('drop').addEventListener('click', () => this.drop());
     $('reset').addEventListener('click', () => this.reset());
     $('camera').addEventListener('click', () => this.nextView());
+    $('trail').addEventListener('change', (e) => {
+      e.target.blur();
+      this.setTrail(e.target.value).catch((error) => this._failed(error));
+    });
     $('goto').addEventListener('change', (e) => {
       this.goTo(e.target.value);
       e.target.value = '';
@@ -350,6 +482,8 @@ class App {
     this.controls = new Controls({
       steer: $('steer'), gas: $('gas'), brake: $('brake'),
       shortcuts: {
+        KeyU: () => this.tuner.toggle(), Escape: () => this.tuner.toggle(false),
+        KeyI: () => this.ignite(!this.motor.on), KeyM: () => $('mute').click(),
         KeyC: () => this.mode === 'drive' && this.nextView(), KeyR: () => this.reset(), KeyL: () => this.set('lights', !this.on.lights),
         KeyX: () => this.set('xray', !this.on.xray), KeyT: () => this.lap(!this.auto), KeyF: () => this.drop(),
       },
@@ -401,12 +535,96 @@ class App {
       this.openFile(e.dataTransfer.files[0]);
     });
     // After a mouse click or tap, hand the keyboard back to the driving keys.
-    addEventListener('click', (e) => e.detail && !panel.open && e.target.closest('button, label') && !e.target.closest('.slide, .pick') && setTimeout(() => document.activeElement?.blur()));
+    addEventListener('click', (e) => e.detail && !panel.open && e.target.closest('button, label') && !e.target.closest('.slide, .pick, .psi') && setTimeout(() => document.activeElement?.blur()));
     new ResizeObserver(() => this._resize()).observe($('app'));
     this._theme();
     darkScheme.addEventListener('change', () => this._theme());
     new MutationObserver(() => this._theme()).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
     calm.addEventListener('change', () => (this.rig.still = calm.matches));
+  }
+
+  /** The tire pressure slider. */
+  _tires() {
+    const input = $('psi'), show = () => {
+      $('psiNow').textContent = `${this.psiGoal} psi`;
+      input.setAttribute('aria-valuetext', `${this.psiGoal} psi`);
+    };
+    input.value = this.psiGoal;
+    show();
+    input.addEventListener('input', () => {
+      this.psiGoal = Number(input.value);
+      show();
+      this.touch();
+    });
+    input.addEventListener('pointerup', () => setTimeout(() => input.blur()));
+  }
+
+  /** Let air in or out until the tires are where the slider is. */
+  _air(dt) {
+    if (this.psi === this.psiGoal) return;
+    const d = this.psiGoal - this.psi, step = dt * 14;
+    this.psi = Math.abs(d) <= step ? this.psiGoal : this.psi + Math.sign(d) * step;
+    this.sim.setPressure(this.psi);
+  }
+
+  _audioControls() {
+    const sound = this.sound, volume = $('volume'), mute = $('mute');
+    this.tuner = new Tuner(sound, (text) => this.say(text, 6));
+    sound.clips.load().catch((e) => console.warn('Sound clips:', e.message)); // the built-in sounds still play
+    const unlock = () => {
+      if (!this.running || sound.ctx?.state === 'running') return;
+      const initial = !sound.ctx;
+      sound.unlock(this.jeep);
+      if (initial && sound.ctx) {
+        const driving = this.mode === 'drive' && !this.settling;
+        sound.update(0, this.jeep, this.rig, driving ? this.sim : this.stand.jeep, driving, this.on.lights, this.motor);
+      }
+    };
+    for (const type of ['pointerdown', 'keydown', 'click']) addEventListener(type, unlock, true);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) sound.ctx?.suspend();
+      else if (sound.ctx) unlock();
+    });
+    addEventListener('pagehide', (e) => {
+      if (!e.persisted) sound.ctx?.close();
+    });
+    sound.onError = () => {
+      this.tuner.toggle(false);
+      $('tune').disabled = volume.disabled = mute.disabled = true;
+      this.say('Audio is unavailable in this browser. You can still drive.');
+    };
+    $('ignition').addEventListener('click', () => this.ignite(!this.motor.on));
+    const sync = () => {
+      sound.setVolume();
+      mute.setAttribute('aria-pressed', sound.muted);
+      mute.title = sound.muted ? 'Unmute (M)' : 'Mute (M)';
+      volume.value = Math.round(sound.volume * 100);
+    };
+    const change = () => {
+      sync();
+      sound.keep();
+    };
+    mute.addEventListener('click', () => {
+      sound.muted = !sound.muted;
+      if (!sound.volume && !sound.muted) sound.volume = 0.5;
+      change();
+    });
+    volume.addEventListener('input', () => {
+      sound.volume = Number(volume.value) / 100;
+      sound.muted = !sound.volume;
+      change();
+    });
+    volume.addEventListener('pointerup', () => setTimeout(() => volume.blur()));
+    sync();
+  }
+
+  ignite(on) {
+    if (on === this.motor.on || !this.sim) return;
+    if (!on && this.auto) this.lap(false);
+    this.touch();
+    this.motor.turn(on, this.sound.startLength);
+    $('ignition').textContent = on ? 'Stop engine' : 'Start engine';
+    $('ignition').classList.toggle('running', on);
   }
 
   _theme() {
@@ -474,7 +692,7 @@ class App {
     if (name === 'low') this.sim.lowRange = on;
     if (name === 'lockers') this.sim.lockers = on;
     if (name === 'night') {
-      if (on) this.day = isNight(this.hour) ? HOURS.start : this.hour;
+      if (on) this.day = isNight(this.hour) ? TRAILS[this.trail].hour : this.hour;
       this.goToHour(on ? HOURS.night : this.day);
       this._theme();
     }
@@ -483,9 +701,10 @@ class App {
 
   lap(on) {
     if (on && this.mode !== 'drive') this.setMode('drive');
+    if (on) this.ignite(true);
     this.auto = on;
     $('lap').setAttribute('aria-pressed', on);
-    $('lap').textContent = on ? 'Stop the lap' : 'Take a lap';
+    $('lap').textContent = TRAILS[this.trail].drive[on ? 1 : 0];
     this.touch();
     this.sim.lockers = on || this.on.lockers;
     this.button('lockers').setAttribute('aria-pressed', this.sim.lockers);
@@ -518,13 +737,15 @@ class App {
   }
 
   goTo(name) {
-    const p = name === 'start' ? START : PLACES[name];
+    const p = this.terrain.places[name];
     if (!p) return;
     this.lap(false);
     this.sim.place(p.x, p.z, p.heading, 0.05);
     this.rig.look.yaw = name === 'start' && this.rig.view === 'chase' ? HERO : 0;
     this.rig.look.pitch = 0;
     this.rig.started = false;
+    this.announced = name; // no need to say so
+    this.jumped = true;
   }
 
   view(name) {
@@ -632,6 +853,11 @@ class App {
     rig.spread = jeep.explode;
 
     const pose = driving ? sim : this.stand.jeep;
+    const rev = this.mode === 'inspect' && this.controls.down.has('gas');
+    if (rev && !this.rev) this.ignite(true);
+    this.rev = rev;
+    this.motor.update(dt, driving ? sim : null, rev);
+    pose.tach = this.motor.rpm;
     jeep.animate(dt, driving ? sim.acceleration : undefined);
     jeep.pose(pose);
     jeep.follow(pose);
@@ -641,9 +867,13 @@ class App {
     eye.x += 0.1;
     eye.y += 0.05;
     rig.update(dt, matrix, eye, driving && Math.abs(sim.speed) > 0.7);
+    this.sound.update(dt, jeep, rig, pose, driving, this.on.lights, this.motor);
+    this.tuner.update(now, this.motor);
     jeep.setPixelSize(rig.pixelSize(this.scale));
     const focus = new THREE.Vector3(1.25, 0.8, 0).applyMatrix4(matrix);
     outdoors.update(matrix, focus);
+    this._surround(this.jumped);
+    this.jumped = false;
     // Eyes get used to the dim cab.
     this.adapt = (this.adapt ?? 1) + ((rig.view === 'driver' ? 1.55 : 1) - (this.adapt ?? 1)) * (1 - Math.exp(-dt * 3));
     this.renderer.toneMappingExposure = this.daylight.exposure * this.adapt;
@@ -680,8 +910,16 @@ class App {
       this.hint();
     }
     controls.poked = false;
+    this._air(dt);
     if (this.auto) this.driver.drive(sim, dt);
     else controls.apply(sim, dt);
+    // Start on a fresh pedal press. Turning the key off while holding the
+    // pedal cuts power until it is released and pressed again.
+    const gas = sim.controls.throttle > 0.01;
+    if (gas && !this.gas) this.ignite(true);
+    this.gas = gas;
+    sim.powered = this.motor.running;
+    if (!sim.powered && Math.abs(sim.speed) < 0.35) sim.controls.hold = true;
     this.owed = Math.min(40, (this.owed ?? 0) + dt * 480);
     while (this.owed >= 1) {
       sim.step(1 / 480);
@@ -690,6 +928,25 @@ class App {
     }
     this._dust(dt);
     this._rescue(dt);
+    if (!this.driver.closed) this._milestones();
+  }
+
+  /** On a trail with two ends: say what is coming up, and stop at the top. */
+  _milestones() {
+    const { driver, sim } = this, trail = TRAILS[this.trail];
+    if (this.auto && driver.finished) {
+      this.lap(false);
+      sim.controls.hold = true;
+      this.say(trail.end, 6);
+      return;
+    }
+    if (this.tick % 20) return;
+    if (!this.auto) driver.index = driver.nearest(sim.pos[0], sim.pos[2]);
+    const metres = driver.index * driver.step, { places } = this.terrain;
+    const here = Object.keys(places).findLast((k) => metres > places[k].metres - 12 && metres < places[k].metres + 30);
+    if (!here || here === this.announced) return;
+    this.announced = here;
+    if (here !== 'start') this.say(`${trail.places[here]}, ${(metres / 1000).toFixed(1)} km up the trail`, 5);
   }
 
   _dust(dt) {
@@ -706,11 +963,12 @@ class App {
   /** Down the hillside, or lying on its side: put it back. */
   _rescue(dt) {
     const { sim } = this;
-    if (sim.pos[1] < -7 || !Number.isFinite(sim.pos[1])) {
-      const P = this.terrain.loop.points, i = this.driver.nearest(sim.pos[0] || 0, sim.pos[2] || 0), a = P[i], b = P[(i + 3) % P.length];
+    if (!Number.isFinite(sim.pos[1]) || this.terrain.lost(sim.pos)) {
+      const { x, z, heading } = this.driver.spot(this.driver.nearest(sim.pos[0] || 0, sim.pos[2] || 0));
       sim.w = [0, 0, 0];
-      sim.place(a[0], a[1], Math.atan2(b[1] - a[1], a[0] - b[0]), 0.3);
+      sim.place(x, z, heading, 0.3);
       this.rig.started = false;
+      this.jumped = true;
       this.say('Back on the trail.');
       return;
     }
@@ -763,6 +1021,7 @@ class App {
       this._resize();
     }
     this.scenery.detail = Math.max(0.35, this.scenery.detail * 0.8);
+    this.scenery.ease?.();
   }
 }
 
@@ -791,11 +1050,6 @@ async function start(saved) {
   try {
     await app.open();
   } catch (error) {
-    console.error(error);
-    $('loading').classList.add('failed');
-    $('loadText').textContent = error.message || 'The preview could not start.';
-    $('retry').hidden = false;
-    // A model from a file still works once the scene is in.
-    app.world?.then(() => ($('openLocal').hidden = Boolean(app.lost)), () => {});
+    app._failed(error);
   }
 }

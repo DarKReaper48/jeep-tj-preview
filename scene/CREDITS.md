@@ -1,6 +1,8 @@
 # Scene credits
 
-Everything in this folder comes from [Poly Haven](https://polyhaven.com), whose photographs and 3-D scans are
+`pritchett/` has its own sources, licences and credit lines in [its README](pritchett/README.md).
+
+Everything else in this folder comes from [Poly Haven](https://polyhaven.com), whose photographs and 3-D scans are
 public domain ([CC0](https://polyhaven.com/license)). No credit is required. It is given here with thanks, and so the
 sources can be found again.
 

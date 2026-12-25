@@ -206,6 +206,8 @@ export class Props {
             return k;
           };
           const vn = dot(v, c.n);
+          // Pre-impulse approach speed, before the solver separates the pair.
+          if (it === 0 && vn < -0.95) this.onImpact?.(p, c.at, -vn);
           const bias = Math.min(2.2, (0.16 / dt) * Math.max(0, c.depth - 0.006));
           const bounce = c.first === undefined ? (c.first = vn < -0.8 ? -0.28 * vn : 0) : c.first;
           const kn = mass(c.n);

@@ -159,11 +159,17 @@ export class Terrain {
     this.grid = new Float32Array(NX * NZ);
     for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) this.grid[j * NX + i] = baseHeight(XS[i], ZS[j]);
     this.loop = makeLoop();
+    this.places = { start: START, ...PLACES };
     this.patches = [];
     this.cells = new Map();
     this.objects = [];
     this._n = [0, 1, 0];
     this._build();
+  }
+
+  /** Gone down the hillside. */
+  lost(p) {
+    return p[1] < -7;
   }
 
   /** Smooth ground only. Matches the drawn triangles. */

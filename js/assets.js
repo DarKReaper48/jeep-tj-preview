@@ -9,8 +9,8 @@ async function picture(url, options = {}) {
   return createImageBitmap(await r.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none', ...options });
 }
 
-/** A picture as a texture of plain numbers, already on the graphics card. */
-export async function loadTexture(renderer, url, { wrap = false, most = 16384, mip = false } = {}) {
+/** A picture as a texture of plain numbers (or of real colours, with `colour`), already on the graphics card. */
+export async function loadTexture(renderer, url, { wrap = false, most = 16384, mip = false, colour = false } = {}) {
   let image = await picture(url);
   const limit = Math.min(most, renderer.capabilities.maxTextureSize);
   if (image.width > limit) {
@@ -24,6 +24,7 @@ export async function loadTexture(renderer, url, { wrap = false, most = 16384, m
   t.minFilter = mip ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
   if (wrap) t.wrapS = THREE.RepeatWrapping;
   if (mip) t.anisotropy = 4;
+  if (colour) t.colorSpace = THREE.SRGBColorSpace;
   t.needsUpdate = true;
   renderer.initTexture(t);
   image.close();
@@ -57,9 +58,9 @@ function finish(tex, { colour = false, anisotropy = 4, wrap = THREE.RepeatWrappi
 }
 
 /** Stacked ground surfaces as texture arrays: colour with height, and slopes. */
-export async function loadGround({ lite }) {
+export async function loadGround({ lite, folder = 'scene/ground' }) {
   const tag = lite ? '512' : '1k';
-  const [colour, relief] = await Promise.all([picture(`scene/ground/${tag}-colour.webp`), picture(`scene/ground/${tag}-relief.webp`)]);
+  const [colour, relief] = await Promise.all([picture(`${folder}/${tag}-colour.webp`), picture(`${folder}/${tag}-relief.webp`)]);
   const n = colour.width, layers = colour.height / n, bytes = n * n * 4;
   const a = new Uint8Array(bytes * layers), b = new Uint8Array(bytes * layers);
   for (let k = 0; k < layers; k++) {
@@ -72,6 +73,24 @@ export async function loadGround({ lite }) {
   relief.close();
   const make = (data, srgb) => finish(new THREE.DataArrayTexture(data, n, n, layers), { colour: srgb, anisotropy: lite ? 3 : 8 });
   return { colour: make(a, true), slope: make(b, false), layers };
+}
+
+/** Two grey pictures side by side as one texture, in its red and green channels. */
+export async function loadPair(url) {
+  const image = await picture(url), n = image.height, data = new Uint8Array(n * n * 4);
+  mixChannels([n, n], [[image, 0, 0, 0], [image, n, 0, 0], [null], [null]], data, 0);
+  image.close();
+  const tex = finish(new THREE.DataTexture(data, n, n), { wrap: THREE.ClampToEdgeWrapping });
+  return { tex, data, size: n };
+}
+
+/** The numbers in a grey picture, 0 to 255. */
+export async function loadGrey(url) {
+  const image = await picture(url), { width, height } = image, all = new Uint8Array(width * height * 4), data = new Uint8Array(width * height);
+  mixChannels([width, height], [[image, 0, 0, 0]], all, 0);
+  image.close();
+  for (let i = 0; i < data.length; i++) data[i] = all[i * 4];
+  return { width, height, data };
 }
 
 /** Shapes that may be missing: the page still works without them. */

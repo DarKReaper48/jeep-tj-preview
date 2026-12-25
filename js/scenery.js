@@ -9,17 +9,17 @@ const CELL = 17; // rocks and plants are drawn, or skipped, in blocks this many 
 const REACH = 3.4; // how far from the middle of the trail its map measures, in metres
 const EARTH = [0.4, 0.25, 0.135]; // colour of dry dirt, for dust in the air and on things
 
-const smooth = (a, b, v) => {
+export const smooth = (a, b, v) => {
   const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
   return t * t * (3 - 2 * t);
 };
-const still = (mesh) => {
+export const still = (mesh) => {
   mesh.matrixAutoUpdate = false;
   return mesh;
 };
 
 /** Tileable noise of four sizes in four channels, for the shaders and for deciding where things grow. */
-function noiseMap(size = 256) {
+export function noiseMap(size = 256) {
   const data = new Uint8Array(size * size * 4), r = rng(9);
   for (let c = 0; c < 4; c++) {
     const cells = [8, 16, 32, 96][c];
@@ -180,13 +180,15 @@ export class Scenery {
     this.object = new THREE.Group();
     this.noise = noiseMap();
     this.trail = trailMap(terrain);
+    this.pictures = [ground.colour, ground.slope, drum.colour, drum.normal, this.noise.tex, this.trail.tex];
     this.detail = 1; // share of the grass drawn; the app lowers it on slow machines
     this._ground(ground);
     this._stone(rocks, ground);
     this._ramp(terrain.objects.find((o) => o.kind === 'ramp').ramp);
     if (plants.shapes) this._plants(plants);
     this._loose(drum);
-    this._dust();
+    this.dust = new Dust(outdoors, this.noise, { lite });
+    this.object.add(this.dust.object);
   }
 
   _place(mesh, { shadow = true, ...cast } = {}) {
@@ -489,16 +491,37 @@ export class Scenery {
     }
   }
 
-  _dust() {
-    const N = (this.dustMax = this.lite ? 120 : 220), g = new THREE.BufferGeometry();
-    this.dust = { i: 0, p: new Float32Array(N * 3), v: new Float32Array(N * 3), life: new Float32Array(N * 3) };
-    g.setAttribute('position', new THREE.BufferAttribute(this.dust.p, 3));
-    g.setAttribute('puff', new THREE.BufferAttribute(this.dust.life, 3)); // life left, size, turn
-    this.dustLight = { value: new THREE.Color() };
+  kick(...args) {
+    this.dust.kick(...args);
+  }
+
+  /** Let go of the pictures only this place uses. The rocks and plants are shared with other trails. */
+  dispose() {
+    for (const t of this.pictures) t.dispose();
+  }
+
+  /** `height` is the picture's height in pixels, `fov` the camera's angle in degrees. */
+  update(dt, height, fov) {
+    this.outdoors.uniforms.uTime.value += dt;
+    this.dust.update(dt, height, fov);
+    this.moveLoose(false);
+  }
+}
+
+/** Puffs of dirt thrown up by the tires. */
+export class Dust {
+  constructor(outdoors, noise, { lite = false, colour = EARTH } = {}) {
+    this.outdoors = outdoors;
+    this.colour = colour;
+    const N = (this.max = lite ? 120 : 220), g = new THREE.BufferGeometry();
+    Object.assign(this, { i: 0, p: new Float32Array(N * 3), v: new Float32Array(N * 3), life: new Float32Array(N * 3) });
+    g.setAttribute('position', new THREE.BufferAttribute(this.p, 3));
+    g.setAttribute('puff', new THREE.BufferAttribute(this.life, 3)); // life left, size, turn
+    this.tint = { value: new THREE.Color() };
     const material = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
-      uniforms: { uTint: this.dustLight, uScale: (this.dustScale = { value: 600 }), uNoise: { value: this.noise.tex } },
+      uniforms: { uTint: this.tint, uScale: (this.scale = { value: 600 }), uNoise: { value: noise.tex } },
       vertexShader: `attribute vec3 puff; varying vec3 vPuff; uniform float uScale;
         void main() { vPuff = puff; vec4 p = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * p;
           gl_PointSize = puff.x > 0.0 ? min(puff.y * (2.1 - 1.5 * puff.x) * uScale / -p.z, 400.0) : 0.0; }`,
@@ -517,39 +540,35 @@ export class Scenery {
     const points = still(new THREE.Points(g, material));
     points.frustumCulled = false;
     points.renderOrder = 6;
-    this.dustPoints = points;
-    this.object.add(points);
+    this.object = points;
   }
 
   kick(x, y, z, vx, vy, vz, size) {
-    const d = this.dust, i = d.i;
-    d.i = (i + 1) % this.dustMax;
-    d.p.set([x, y, z], i * 3);
-    d.v.set([vx, vy, vz], i * 3);
-    d.life.set([1, size, Math.random() * 6.28], i * 3);
+    const { i } = this;
+    this.i = (i + 1) % this.max;
+    this.p.set([x, y, z], i * 3);
+    this.v.set([vx, vy, vz], i * 3);
+    this.life.set([1, size, Math.random() * 6.28], i * 3);
   }
 
-  /** `height` is the picture's height in pixels, `fov` the camera's angle in degrees. */
   update(dt, height, fov) {
-    const d = this.dust, { daylight } = this.outdoors, slow = Math.exp(-dt * 1.7);
-    this.outdoors.uniforms.uTime.value += dt;
-    this.dustScale.value = height / (2 * Math.tan((fov * Math.PI) / 360));
+    const { p, v, life, object, colour } = this, { daylight } = this.outdoors, slow = Math.exp(-dt * 1.7);
+    this.scale.value = height / (2 * Math.tan((fov * Math.PI) / 360));
     // Sun and sky on a cloud of dirt.
     const lit = (daylight.strength * 0.62) / Math.PI, c = daylight.colour, h = daylight.level / Math.PI;
-    this.dustLight.value.setRGB(EARTH[0] * 1.25 * (lit * c.r + h), EARTH[1] * 1.3 * (lit * c.g + h), EARTH[2] * 1.45 * (lit * c.b + h));
+    this.tint.value.setRGB(colour[0] * 1.25 * (lit * c.r + h), colour[1] * 1.3 * (lit * c.g + h), colour[2] * 1.45 * (lit * c.b + h));
     let any = false;
-    for (let i = 0; i < this.dustMax * 3; i += 3) {
-      if (d.life[i] <= 0) continue;
+    for (let i = 0; i < this.max * 3; i += 3) {
+      if (life[i] <= 0) continue;
       any = true;
-      d.life[i] = Math.max(0, d.life[i] - dt * 0.75);
+      life[i] = Math.max(0, life[i] - dt * 0.75);
       for (let k = 0; k < 3; k++) {
-        d.v[i + k] *= slow;
-        d.p[i + k] += d.v[i + k] * dt;
+        v[i + k] *= slow;
+        p[i + k] += v[i + k] * dt;
       }
     }
-    if (any) this.dustPoints.geometry.attributes.position.needsUpdate = this.dustPoints.geometry.attributes.puff.needsUpdate = true;
-    this.dustPoints.visible = any;
-    this.moveLoose(false);
+    if (any) object.geometry.attributes.position.needsUpdate = object.geometry.attributes.puff.needsUpdate = true;
+    object.visible = any;
   }
 }
 

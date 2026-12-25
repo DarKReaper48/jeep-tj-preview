@@ -47,7 +47,7 @@ b { font-weight: 650; }
   position: relative;
   isolation: isolate;
   height: 100%;
-  overflow: hidden;
+  overflow: clip;
   display: grid;
   gap: var(--gap);
   padding: calc(var(--edge) + env(safe-area-inset-top)) calc(var(--edge) + env(safe-area-inset-right)) calc(var(--edge) + env(safe-area-inset-bottom)) calc(var(--edge) + env(safe-area-inset-left));
@@ -79,15 +79,21 @@ b { font-weight: 650; }
 
 /* Time of day */
 #clock {
-  grid-area: clock; justify-self: center; align-self: start; display: flex; align-items: center; width: min(390px, 100%); height: 48px; padding: 0 14px 0 2px;
+  grid-area: clock; justify-self: center; align-self: start; display: flex; align-items: center; width: min(614px, 100%); height: 48px; padding: 0 5px 0 2px;
   border-radius: 13px; background: var(--panel); box-shadow: var(--shade);
 }
-#play { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 11px; background: none; cursor: pointer; }
-#play:hover { background: var(--hover); }
+#play, #mute { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 11px; background: none; cursor: pointer; }
+#play:hover, #mute:hover { background: var(--hover); }
 #play i { width: 14px; height: 16px; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
 #play[aria-pressed="true"] i { clip-path: polygon(0 0, 36% 0, 36% 100%, 64% 100%, 64% 0, 100% 0, 100% 100%, 0 100%); }
 #hour { flex: 1; min-width: 0; --track: linear-gradient(90deg, #1b2947 3%, #e8a067 9%, #92c6e8 17%, #92c6e8 60%, #f2a55c 73%, #5a4670 79%, #1b2947 86%); }
 #time { flex: none; min-width: 74px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+#mute { margin-left: 8px; }
+#mute[aria-pressed="true"] .waves, #mute[aria-pressed="false"] .muted { display: none; }
+#volume { width: clamp(64px, 21%, 100px); flex: none; }
+#ignition::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 9px; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--soft); }
+#ignition.running::before { background: var(--gold); box-shadow: none; }
 
 /* Buttons */
 .keys { display: flex; flex-direction: column; gap: 6px; align-self: start; }
@@ -106,8 +112,11 @@ b { font-weight: 650; }
   background-size: 6px 6px; background-position: right 20px center, right 14px center; background-repeat: no-repeat;
 }
 .pick option { color: #17232b; background: #fff; }
+.psi { display: block; padding: 8px 15px 0; border-radius: 11px; background: var(--panel); box-shadow: var(--shade); cursor: pointer; }
+.psi span { display: block; line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.psi input { display: block; height: 32px; }
 #parts { grid-area: parts; padding-top: 4px; justify-self: start; width: 148px; }
-#driving { grid-area: side; padding-top: 4px; justify-self: end; width: 164px; }
+#driving { grid-area: side; padding-top: 4px; justify-self: end; width: 178px; }
 
 /* Gauges */
 #gauges {
@@ -162,7 +171,7 @@ input[type="range"]::-moz-range-thumb { width: 19px; height: 19px; border-radius
 /* Touch controls */
 #steer, #pedals { display: none; touch-action: none; }
 #steer {
-  position: relative; width: min(46vw, 190px); height: 76px; border-radius: 38px; background: var(--panel); box-shadow: var(--shade);
+  position: relative; width: min(46cqw, 190px); height: 76px; border-radius: 38px; background: var(--panel); box-shadow: var(--shade);
   place-items: center;
 }
 #steer::before, #steer::after { content: ""; position: absolute; top: 50%; width: 10px; height: 10px; margin-top: -5px; border: solid var(--soft); border-width: 0 0 3px 3px; }
@@ -220,6 +229,9 @@ kbd { display: inline-block; min-width: 21px; padding: 0 5px; margin-right: 2px;
 .track { width: min(280px, 70vw); height: 8px; border-radius: 4px; overflow: hidden; background: rgb(19 33 43 / .16); }
 #bar { height: 100%; transform: scaleX(0); transform-origin: left; background: #13212b; transition: transform .2s; }
 #loading p { max-width: 44ch; }
+#loadCredit { font-size: 13px; opacity: .85; }
+#loadCredit a { color: inherit; }
+#loading.failed #loadCredit { display: none; }
 #loading.failed .track { display: none; }
 #loading button { background: #13212b; color: #fff; }
 .dropping #app::after {
@@ -228,10 +240,10 @@ kbd { display: inline-block; min-width: 21px; padding: 0 5px; margin-right: 2px;
 }
 
 /* Narrow screens: buttons in rows that scroll sideways, thumbs at the bottom. */
-@media (max-width: 899px) {
+@container (max-width: 899px) {
   #app {
     --layout: tall; --edge: 12px; --toast-top: 172px;
-    grid-template: "title mode" auto "parts parts" auto "clock clock" auto ". ." 1fr "gauges gauges" auto "driving driving" auto "steer pedals" auto / 1fr auto;
+    grid-template: "title mode" auto "parts parts" auto "clock clock" auto ". ." 1fr "gauges gauges" auto "driving driving" auto "steer pedals" auto / minmax(0, 1fr) auto;
   }
   #title { padding: 9px 13px 2px; }
   #title h1 { font-size: 22px; }
@@ -241,37 +253,48 @@ kbd { display: inline-block; min-width: 21px; padding: 0 5px; margin-right: 2px;
     justify-self: stretch !important; overscroll-behavior-x: contain; touch-action: pan-x;
   }
   .keys::-webkit-scrollbar { display: none; }
-  #clock { justify-self: stretch; width: auto; height: 44px; margin-top: -6px; }
+  #clock { justify-self: stretch; min-width: 0; width: auto; height: 44px; margin-top: -6px; }
+  #volume { display: none; } /* phones have volume keys, and the time of day needs the room */
   .keys > * { flex: none; }
-  #gauges { grid-area: gauges; justify-self: stretch; padding: 8px 2px; }
+  .psi { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 14px; }
+  .psi input { width: 130px; height: 44px; touch-action: none; }
+  #gauges { grid-area: gauges; min-width: 0; justify-self: stretch; padding: 8px 2px; }
   #gauges > div { flex: 1; min-width: 0; padding: 0 4px; }
   #gauges > .flexes { flex: 1.7; gap: 10px; justify-content: center; padding: 0 4px; }
   #driving { grid-area: driving; }
-  #inspect { grid-area: gauges / gauges / pedals / pedals; width: auto; justify-self: stretch; align-self: end; margin: 0; max-height: 46vh; overflow-y: auto; }
-  #hint { position: static; transform: none; grid-area: 4 / 1 / 5 / -1; align-self: end; justify-self: center; max-width: 420px; }
+  #inspect { grid-area: gauges / gauges / pedals / pedals; width: auto; justify-self: stretch; align-self: end; margin: 0; max-height: 46cqh; overflow-y: auto; }
+  #hint { position: static; width: 100%; min-width: 0; transform: none; grid-area: 4 / 1 / 5 / -1; align-self: end; justify-self: center; max-width: 420px; }
 }
-@media (max-width: 379px) {
+@container (max-width: 390px), (max-height: 519px) {
+  #mute { margin-left: 0; }
+  #time { min-width: 66px; font-size: 14px; }
+}
+@container (max-width: 379px) {
+  #mode span { padding-inline: 10px; }
   #gauges span { font-size: 12px; }
   #gauges .shape.side i { height: 28px; }
   #gauges .axle { width: 42px; }
   #gauges .axle i { width: 38px; }
 }
-@media (max-width: 899px) and (max-height: 519px), (max-height: 519px) {
+@container (max-height: 519px) and (min-width: 480px) {
   #app {
     --layout: short; --edge: 10px; --toast-top: 112px; column-gap: 12px;
     grid-template: "title parts mode" auto "clock clock ." auto ". . ." 1fr "steer gauges pedals" auto "steer driving pedals" auto / auto minmax(0, 1fr) auto;
   }
   #title { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 13px; }
-  #clock { justify-self: start; width: 280px; height: 44px; margin: 0; }
+  #clock { justify-self: start; width: min(360px, 100%); height: 44px; margin: 0; }
+  #volume { display: none; }
   #title h1 { font-size: 20px; white-space: nowrap; }
   .keys { flex-direction: row; width: auto !important; margin: 0; padding: 0 0 4px !important; overflow-x: auto; scrollbar-width: none; justify-self: stretch !important; touch-action: pan-x; }
   .keys > * { flex: none; }
+  .psi { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 14px; }
+  .psi input { width: 130px; height: 44px; touch-action: none; }
   #gauges { grid-area: gauges; justify-self: center; padding: 6px 2px; }
   #gauges .shape, #gauges .axle { display: none; }
   #gauges > div, #gauges > .flexes { flex: none; min-width: 62px; padding: 0 9px; }
   .speed b { font-size: 22px !important; }
   #driving { grid-area: driving; }
-  #inspect { grid-area: 2 / 2 / -1 / -1; justify-self: end; align-self: end; width: 280px; margin: 0; max-height: calc(100vh - 80px); overflow-y: auto; }
+  #inspect { grid-area: 2 / 2 / -1 / -1; justify-self: end; align-self: end; width: 280px; margin: 0; max-height: calc(100cqh - 80px); overflow-y: auto; }
   #hint { display: none; }
 }
 @media (pointer: coarse) {
@@ -280,9 +303,137 @@ kbd { display: inline-block; min-width: 21px; padding: 0 5px; margin-right: 2px;
   #hint { display: none; }
 }
 /* A touch screen as wide as a desktop: keep the pads clear of the side columns. */
-@media (pointer: coarse) and (min-width: 900px) and (min-height: 520px) {
+@container (min-width: 900px) and (min-height: 520px) {
   #steer, #pedals { grid-area: foot; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { transition-duration: .01ms !important; animation: none !important; }
+}
+
+@container (min-width: 900px) and (min-height: 520px) and (max-height: 610px) {
+  #parts button { min-height: 36px; }
+}
+@container (min-width: 900px) and (min-height: 520px) and (max-height: 690px) {
+  #driving { gap: 4px; }
+  #driving button, #driving select { min-height: 36px; }
+  .psi { padding-top: 5px; }
+  .psi input { height: 27px; }
+}
+
+/* Dock outside the renderer so the camera, hit testing and pedals all use the
+   remaining viewport. The stage's container queries follow the new dimensions. */
+body { display: flex; }
+#stage { flex: 1; min-width: 0; min-height: 0; container-type: size; }
+#tune, #tuner button {
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 37px; border: 0; border-radius: 9px; cursor: pointer;
+  font-size: 14px; font-weight: 600; background: var(--hover);
+}
+#tune { margin-left: 14px; padding: 0 12px; }
+#tuner button:hover:not(:disabled), #tune:hover { background: var(--line); }
+#tuner button:disabled { opacity: .55; cursor: default; }
+#tune[aria-expanded="true"], #tuner #compareTune[aria-pressed="true"] {
+  background: var(--gold); color: var(--on-gold);
+}
+#tuner {
+  flex: none; width: 310px; padding: max(14px, env(safe-area-inset-top)) max(17px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) 17px;
+  display: flex; flex-direction: column; gap: 14px;
+  background: var(--panel); border-left: 1px solid var(--line);
+  font-variant-numeric: tabular-nums; user-select: none;
+}
+#tuner header, .telemetry > div, #tuneRows label { display: flex; align-items: center; justify-content: space-between; }
+#tuneTitle { font-size: 23px; font-stretch: 86%; }
+#closeTune { width: 37px; }
+.telemetry, #audition, #tuner footer { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.telemetry > div { flex-wrap: wrap; gap: 4px; font-size: 13px; color: var(--soft); }
+.telemetry b { font-size: 17px; color: var(--ink); }
+.telemetry i { display: block; width: 100%; height: 4px; border-radius: 2px; background: var(--line); }
+.telemetry i i { transform-origin: left; transform: scaleX(0); transition: transform .1s linear; background: var(--gold); }
+.tuneGroups { display: flex; padding: 3px; border-radius: 11px; background: var(--hover); }
+#tuner .tuneGroups button { flex: auto; padding: 0 7px; color: var(--soft); }
+#tuner .tuneGroups [aria-pressed="true"] { color: var(--panel); background: var(--ink); }
+#tuner .tuneGroups [aria-pressed="true"]:hover { background: var(--ink); }
+.tuneBody { flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; margin: 0 -7px; padding: 4px 7px; }
+#tuneRows label { flex-wrap: wrap; font-size: 14px; margin-bottom: 6px; cursor: pointer; }
+#tuneRows span { color: var(--soft); font-size: 13px; font-weight: 600; }
+#tuneRows .edited span { color: var(--ink); }
+#tuneRows input { height: 34px; --track: linear-gradient(to right, var(--gold) var(--fill), var(--line) var(--fill)); }
+#tuneRows input:focus-visible { outline-offset: -2px; border-radius: 7px; }
+#tuneRows input::-webkit-slider-thumb { width: 18px; height: 18px; margin-top: -6px; border-width: 2px; }
+#tuneRows input::-moz-range-thumb { width: 14px; height: 14px; border-width: 2px; }
+#audition h3 { grid-column: 1/-1; color: var(--soft); font-size: 13px; font-weight: 500; }
+#muffler h3 { color: var(--soft); font-size: 13px; font-weight: 500; margin-bottom: 6px; }
+#voices { margin-bottom: 14px; }
+#clipList p { font-size: 13px; color: var(--soft); margin-bottom: 8px; }
+#clips > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 9px 0; border-top: 1px solid var(--line); }
+#clips b { font-size: 14px; }
+#clips span { flex: 1 1 40%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-size: 13px; color: var(--soft); }
+#clips button, #clips .choose { min-height: 34px; padding: 0 11px; }
+#clips .choose {
+  position: relative; display: grid; place-items: center; border-radius: 9px; overflow: hidden; cursor: pointer;
+  font-size: 14px; font-weight: 600; background: var(--hover);
+}
+#clips .choose:hover { background: var(--line); }
+#clips .choose input { position: absolute; inset: 0; opacity: 0; cursor: pointer; font-size: 0; }
+#clips .choose:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
+#clips input[type="range"] { flex: 1 1 60px; min-width: 60px; height: 34px; --track: linear-gradient(to right, var(--gold) var(--fill), var(--line) var(--fill)); }
+#clips [hidden] { display: none; }
+#cabinHint { padding: 10px 0; font-size: 14px; color: var(--soft); }
+#tuner footer { padding-top: 12px; border-top: 1px solid var(--line); }
+@container (max-width: 540px), (max-height: 519px) {
+  #tune { padding: 0 9px; margin-left: 6px; }
+  #tune span { display: none; }
+}
+@media (max-height: 640px) {
+  #tuner { gap: 6px; padding-block: 7px; }
+  #tuner footer { padding-top: 6px; }
+  #tuneRows label { margin-bottom: 1px; }
+}
+@media (max-width: 1099px) { #tuner { width: 282px; } }
+@media (max-width: 849px) and (min-height: 520px), (max-width: 649px) {
+  body { flex-direction: column; }
+  #tuner {
+    width: auto; height: clamp(184px, 30%, 276px); gap: 5px;
+    border-left: 0; border-top: 1px solid var(--line);
+    display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto minmax(0,1fr) auto;
+    padding: 6px 12px max(6px, env(safe-area-inset-bottom));
+  }
+  #tuner header { grid-area: 1/2; }
+  #tuneTitle, #tuner .telemetry, #audition h3 { display: none; }
+  #tuneTabs { grid-area: 1/1; }
+  #muffler { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+  #muffler h3 { margin: 0; font-size: 12px; }
+  #muffler[hidden] { display: none; }
+  #voices { flex: 1; margin: 0; }
+  #tuner .tuneGroups button { min-height: 31px; }
+  #tuner .tuneBody { grid-area: 2/1/3/-1; }
+  #tuneRows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 18px; }
+  #tuneRows label, #tuneRows span { font-size: 12px; margin: 0; }
+  #tuner footer { grid-area: 3/1/4/-1; border: none; padding: 0; }
+  #tuner footer button { min-height: 31px; }
+  body:has(#tuner:not([hidden])) :is(#hint, #gauges) { display: none; }
+}
+
+@container (max-width: 650px) and (max-height: 519px) {
+  #steer { width: min(34cqw, 142px); height: 60px; }
+  #steer i { width: 46px; height: 46px; }
+  #pedals button { width: 62px; height: 66px; }
+  #title { gap: 4px; }
+}
+@container (max-width: 479px) and (max-height: 519px) {
+  #app { --edge: 8px; --gap: 4px; }
+  #title h1 { display: none; }
+  #title { padding: 7px 10px; }
+  #parts, #driving { padding-bottom: 2px !important; }
+  #clock { margin-top: 0; }
+}
+@media (max-width: 949px) and (max-height: 519px) {
+  body:has(#tuner:not([hidden])) #gauges { display: none; }
+}
+@media (min-width: 650px) and (max-width: 849px) and (max-height: 519px) {
+  #tuner { width: 258px; padding-inline: 10px; }
+  #tuner .telemetry, #tuneTitle { display: none; }
+  #tuner header { position: absolute; right: 5px; top: 10px; }
+  #tuneTabs { margin-right: 35px; }
+  #tuner .tuneGroups button { font-size: 12px; padding: 0 4px; }
 }

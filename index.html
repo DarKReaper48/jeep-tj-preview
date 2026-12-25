@@ -18,6 +18,7 @@
 </script>
 </head>
 <body>
+<div id="stage">
 <main id="app" data-mode="drive">
   <canvas id="view" aria-label="The Jeep on a dusty hilltop trail. Drag to look around, tap a door or the hood to open it."></canvas>
 
@@ -26,10 +27,25 @@
     <button id="model" type="button" aria-haspopup="dialog"><span id="version">Fusion model</span></button>
   </header>
 
-  <div id="clock" role="group" aria-label="Time of day">
+  <div id="clock" role="group" aria-label="Time of day and sound">
     <button type="button" id="play" aria-pressed="false" aria-label="Play the day"><i></i></button>
     <input id="hour" type="range" min="5" max="22" step="0.05" value="16.55" aria-label="Time of day">
     <span id="time"></span>
+    <button type="button" id="mute" aria-label="Mute" aria-pressed="false" title="Mute (M)">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 9h4l5-4v14l-5-4H3Z" fill="currentColor"/>
+        <path class="waves" d="M16 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>
+        <path class="muted" d="m16 9 6 6m0-6-6 6"/>
+      </svg>
+    </button>
+    <input id="volume" type="range" min="0" max="100" step="1" aria-label="Master volume" title="Master volume">
+    <button id="tune" type="button" aria-label="Tune audio" aria-controls="tuner" aria-expanded="false" title="Tune audio (U)">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <path d="M4 6h6m5 0h5M4 12h2m5 0h9M4 18h9m5 0h2"/>
+        <circle cx="12.5" cy="6" r="2.3"/><circle cx="8.5" cy="12" r="2.3"/><circle cx="15.5" cy="18" r="2.3"/>
+      </svg>
+      <span>Tune</span>
+    </button>
   </div>
 
   <fieldset id="mode">
@@ -39,6 +55,7 @@
   </fieldset>
 
   <div id="parts" class="keys" role="group" aria-label="Jeep">
+    <button type="button" id="ignition" title="Ignition (I)">Start engine</button>
     <button type="button" data-toggle="hood" aria-pressed="false">Hood</button>
     <button type="button" data-toggle="doors" aria-pressed="false">Doors</button>
     <button type="button" data-toggle="gate" aria-pressed="false">Rear gate</button>
@@ -49,23 +66,14 @@
   </div>
 
   <div id="driving" class="keys" role="group" aria-label="Driving">
+    <label class="pick"><span class="sr">Trail</span><select id="trail"></select></label>
     <button type="button" id="lap" class="main" title="Shortcut: T" aria-pressed="false">Take a lap</button>
     <button type="button" id="drop" title="Shortcut: F">Drop test</button>
     <button type="button" data-toggle="low" aria-pressed="true">4-Lo</button>
     <button type="button" data-toggle="lockers" aria-pressed="false">Lockers</button>
+    <label class="psi"><span>Tires <b id="psiNow"></b></span><input id="psi" type="range" min="5" max="35" step="1" aria-label="Tire pressure"></label>
     <button type="button" id="camera" title="Shortcut: C">Camera: <b>Chase</b></button>
-    <label class="pick"><span class="sr">Go to</span>
-      <select id="goto">
-        <option value="">Go to…</option>
-        <option value="start">Starting boulder</option>
-        <option value="rocks">Rock garden</option>
-        <option value="logs">Logs</option>
-        <option value="humps">Offset humps</option>
-        <option value="hill">Hill climb</option>
-        <option value="ramp">Flex ramp</option>
-        <option value="yard">Gravel yard</option>
-      </select>
-    </label>
+    <label class="pick"><span class="sr">Go to</span><select id="goto"></select></label>
     <button type="button" id="reset" title="Shortcut: R">Reset</button>
   </div>
 
@@ -80,7 +88,7 @@
   </section>
 
   <section id="inspect" aria-label="Inspect">
-    <p id="ask">Tap any part for its name and size.</p>
+    <p id="ask">Tap a part for its name and size. Hold W to rev.</p>
     <div id="part" hidden>
       <h2 id="partName"></h2>
       <p id="partSize"></p>
@@ -108,6 +116,8 @@
       <div class="top"><h2 id="panelTitle">Fusion model</h2><button type="button" id="close">Close</button></div>
       <p id="about"></p>
       <dl id="counts"></dl>
+      <h3 id="trailName">Trail</h3>
+      <p id="trailCredit"></p>
       <h3>Version shown</h3>
       <div id="versions" role="radiogroup" aria-label="Version shown"></div>
       <h3>Moving parts found by name</h3>
@@ -123,9 +133,45 @@
     <strong>Jeep TJ</strong>
     <div class="track"><div id="bar"></div></div>
     <p id="loadText" role="status">Loading the preview</p>
+    <p id="loadCredit"></p>
     <div class="row"><button type="button" id="retry" hidden>Try again</button><button type="button" id="openLocal" hidden>Open a jeep.glb</button></div>
   </div>
 </main>
+</div>
+<aside id="tuner" aria-labelledby="tuneTitle" hidden>
+  <header>
+    <h2 id="tuneTitle">Audio tuning</h2>
+    <button type="button" id="closeTune" aria-label="Close audio tuning" title="Close (Esc)">
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg>
+    </button>
+  </header>
+  <div class="telemetry">
+    <div><span>RPM</span><b id="rpmValue">0</b><i><i id="rpmBar"></i></i></div>
+    <div><span>Load</span><b id="loadValue">0%</b><i><i id="loadBar"></i></i></div>
+  </div>
+  <div id="tuneTabs" class="tuneGroups" role="group" aria-label="Sound group"></div>
+  <div class="tuneBody">
+    <div id="muffler">
+      <h3>Muffler</h3>
+      <div id="voices" class="tuneGroups" role="group" aria-label="Muffler"></div>
+    </div>
+    <div id="tuneRows"></div>
+    <div id="clipList" hidden>
+      <p>Swap any sound for a recording. Files you choose stay in this browser.</p>
+      <div id="clips"></div>
+    </div>
+    <div id="audition" hidden>
+      <h3>Preview</h3>
+      <button type="button" data-preview="doorL">Door slam</button>
+      <button type="button" data-preview="hood">Hood drop</button>
+    </div>
+    <p id="cabinHint" hidden>Use the Driver camera with the hardtop on and doors closed to hear the full effect.</p>
+  </div>
+  <footer>
+    <button type="button" id="compareTune" aria-pressed="false">Hear stock</button>
+    <button type="button" id="resetTune">Reset all</button>
+  </footer>
+</aside>
 <script>
 {
   // Lives here so it works even when the app's own files cannot be downloaded.

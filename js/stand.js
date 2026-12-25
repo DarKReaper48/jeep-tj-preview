@@ -44,6 +44,8 @@ export class Stand {
     for (const w of sim.wheels) ground = Math.max(ground, this.terrain.heightAt(w.centre[0], w.centre[2]));
     at.y = (ground > -20 ? ground : middle.y) + HEIGHT;
     this.jeep.wheels.forEach((w, i) => (w.angle = sim.wheels[i].angle));
+    // The tires round out again as their weight comes off.
+    this.squashed = sim.wheels.map(({ tire, centre }) => ({ depth: tire.depth.slice(), shift: [...tire.shift], middle: tire.middle, y: centre[1] }));
     this.now = { flex: 0, turn: 0 };
     this.held = true;
     this._start(this._read(sim), { q, at, axles: null, steer: null });
@@ -75,6 +77,10 @@ export class Stand {
     // Put the model origin at `at`.
     const o = J.origin();
     J.pos = J.pos.map((p, i) => p + at.getComponent(i) - o[i]);
+    if (this.squashed) {
+      J.wheels.forEach((w, i) => w.tire.raise(this.squashed[i], Math.max(0, J.toWorld(J.wheelPose(w).centre)[1] - this.squashed[i].y)));
+      if (this.t === 1) this.squashed = null;
+    }
     return this.t === 1;
   }
 }

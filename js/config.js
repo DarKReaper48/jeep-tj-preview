@@ -95,8 +95,11 @@ export const VEHICLE = {
   springRate: [31500, 35000], // N/m per coil, front and rear
   damping: [2300, 3300], // N s/m per shock, compression and rebound
   bumpRate: 260000, // N/m at the end of the shock travel
-  tireRate: 470000, // N/m per radian of tread
-  grip: 0.92,
+  tire: {
+    pressure: 8, // psi, to start with
+    width: 317.5, aspect: 80, rim: 432, // mm, % and mm: the 37x12.50R17 on the Jeep
+    known: 16, grip: 0.92, drag: 0.022, // friction, and rolling drag as a share of the load, at `known` psi
+  },
   maxSteer: 0.53, // rad at the centre of the axle
   steeringRatio: 13,
   axleRatio: 4.1,
