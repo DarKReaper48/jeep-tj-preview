@@ -132,7 +132,10 @@ export class Jeep {
       m.emissiveIntensity = 0;
     }
     this.outdoors.light(m, { own: true, key: glass ? 'glass' : '' });
-    if (wheel >= 0) this.tread.bend(m, wheel);
+    if (wheel >= 0) {
+      m.defines.TIRE = '';
+      this.tread.bend(m, wheel);
+    }
     this.materials.set(key, m);
     return m;
   }
@@ -160,8 +163,8 @@ export class Jeep {
       }
       for (const [material, list] of byMaterial) {
         const verts = list.reduce((s, b) => s + b.geometry.attributes.position.count, 0);
-        const position = new Float32Array(verts * 3), normals = new Int8Array(verts * 4);
-        let vo = 0;
+        let position = new Float32Array(verts * 3), normals = new Int8Array(verts * 4), vo = 0;
+        const more = { first: verts, position: [], normals: [] }; // corners only the simpler meshes have
         for (const b of list) {
           const nor = b.geometry.attributes.normal, idx = b.geometry.index, count = nor.count;
           position.set(verticesOf(b), vo * 3);
@@ -180,10 +183,12 @@ export class Jeep {
             full[i + 2] = vo + idx.getX(i + (flip ? 1 : 2));
           }
           const body = { name: b.name, mesh: piece.meshes.length, box: b.box, piece };
-          body.index = [full, simplify(position, normals, full, vo, count, this.cells[0]), simplify(position, normals, full, vo, count, this.cells[1])];
+          body.index = [full, simplify(position, normals, full, vo, count, this.cells[0], more, true), simplify(position, normals, full, vo, count, this.cells[1], more)];
           piece.bodies.push(body);
           vo += count;
         }
+        position = joined(position, more.position);
+        normals = joined(normals, more.normals);
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
         for (let i = 3; i < normals.length; i += 4) normals[i] = 127;
@@ -381,6 +386,11 @@ export class Jeep {
       const m = new THREE.Matrix4().makeBasis(X, d, Z);
       m.setPosition(low.sub(V(c.lower).applyMatrix4(m)));
       M.set(c.id, m);
+      if (!c.foam) continue;
+      // The bump stop in the coil hangs from the frame, and is squashed from below once its cup lands on the axle.
+      const { id: foam, gap, length, top } = c.foam, squeeze = (c.upper[1] - c.lower[1]) * (1 - m.elements[5]) - gap;
+      const left = Math.max(0.15, 1 - Math.max(0, squeeze) / length);
+      M.set(foam, new THREE.Matrix4().makeScale(1, left, 1).setPosition(0, top * (1 - left), 0));
     }
     for (const s of rig.shafts) {
       const a = V(s.frame), b = V(s.axle), now = b.clone().applyMatrix4(axle[s.end]);
@@ -476,7 +486,7 @@ export class Jeep {
       r.copy(ray).applyMatrix4(inv.copy(p.node.matrixWorld).invert());
       if (!r.intersectsBox(p.box)) continue;
       for (const body of p.bodies) {
-        if (this.hidden.has(body) || !r.intersectsBox(body.box)) continue;
+        if (this.hidden.has(body) || body.away || !r.intersectsBox(body.box)) continue;
         const pos = p.meshes[body.mesh].geometry.attributes.position.array, idx = body.index[0];
         for (let i = 0; i < idx.length; i += 3) {
           a.fromArray(pos, idx[i] * 3);
@@ -516,6 +526,17 @@ export class Jeep {
     this._reindex(body.piece, body.mesh);
   }
 
+  /** The end of the winch line is out at a tree or rock, or back at the bumper. */
+  unreel(out) {
+    if (out === Boolean(this.unreeled)) return;
+    this.unreeled = out;
+    for (const body of this.pieces.flatMap((p) => p.bodies)) {
+      if (!PARTS.winchHook.test(body.name)) continue;
+      body.away = out;
+      this._reindex(body.piece, body.mesh);
+    }
+  }
+
   showAll() {
     const touched = new Set([...this.hidden].map((b) => b.piece));
     this.hidden.clear();
@@ -525,7 +546,7 @@ export class Jeep {
   /** Fill a mesh's index buffer with its visible bodies, once per level of detail. */
   _reindex(piece, i) {
     const mesh = piece.meshes[i];
-    const keep = piece.bodies.filter((b) => b.mesh === i && !this.hidden.has(b));
+    const keep = piece.bodies.filter((b) => b.mesh === i && !this.hidden.has(b) && !b.away);
     const out = new Uint32Array(keep.reduce((s, b) => s + b.index.reduce((t, x) => t + x.length, 0), 0));
     let o = 0;
     mesh.userData.ranges = [0, 1, 2].map((level) => {
@@ -703,41 +724,98 @@ function ghostMaterial() {
   });
 }
 
+const LONG = 3, TIP = 0.3; // a triangle this many cells long may not lean further than this from the surface it stands for
+
 /**
  * A cheaper copy of a body, for far away and for shadows: corners that share a small cell
  * and face the same way become one, and triangles that vanish are dropped. A corner of a broad panel only joins one that
  * faces almost exactly its way. With the slope of a rounded edge it would put a bright patch across the whole panel.
+ * Whichever way they face, all corners in a cell move to the same spot, or hairline gaps would open between them. Where
+ * no corner that faces the right way stands on that spot, one is added to `more`. Where moving the corners would tip a
+ * sliver of a triangle over, as along a rounded edge, they all stay where they are: it would show as a dark speck.
  */
-function simplify(position, normals, index, first, count, cell) {
-  const slot = new Map(), swap = new Uint32Array(count), broad = new Uint8Array(count);
-  const wide = (a, b) => {
+export function simplify(position, normals, index, first, count, cell, more, sheets = false) {
+  const cells = new Float64Array(count), side = new Uint8Array(count), sides = new Map(), spot = new Uint32Array(count), broad = new Uint8Array(count), sharp = new Set();
+  for (let i = 0; i < count; i++) {
+    const at = (k) => Math.round(position[(first + i) * 3 + k] / cell) + 2048, [x, y, z] = normals.subarray((first + i) * 4);
+    const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+    cells[i] = (at(0) * 4096 + at(1)) * 4096 + at(2);
+    side[i] = ax >= ay && ax >= az ? (x > 0 ? 0 : 1) : ay >= az ? (y > 0 ? 2 : 3) : z > 0 ? 4 : 5;
+    sides.set(cells[i], sides.get(cells[i]) | (1 << side[i]));
+  }
+  const wide = (a, b, cells = 4) => {
     const x = position[a * 3] - position[b * 3], y = position[a * 3 + 1] - position[b * 3 + 1], z = position[a * 3 + 2] - position[b * 3 + 2];
-    return x * x + y * y + z * z > 16 * cell * cell;
+    return x * x + y * y + z * z > (cells * cell) ** 2;
   };
   for (let i = 0; i < index.length; i += 3) {
     const a = index[i], b = index[i + 1], c = index[i + 2];
     if (wide(a, b) || wide(b, c) || wide(c, a)) broad[a - first] = broad[b - first] = broad[c - first] = 1;
   }
+  // Both faces of a thin sheet in one cell: with `sheets` they stay as far apart as they are, or one would show through the other.
+  const thin = (v, of) => [0, 1, 2].map((k) => ((of >> (2 * k)) & 3) === 3 ? Math.round((position[v * 3 + k] / cell) * 8) : '').join();
+  const settle = () => {
+    const spots = new Map(), names = [];
+    for (let i = 0; i < count; i++) {
+      const v = first + i, of = sides.get(cells[i]), sheet = sheets && (of & (of >> 1)) & 21;
+      const here = (names[i] = sharp.has(cells[i]) ? position.subarray(v * 3, v * 3 + 3).join() : sheet ? `${cells[i]} ${thin(v, of)}` : cells[i]), was = spots.get(here);
+      // A broad panel stays in its own plane, and the small things on it move.
+      if (was === undefined || broad[i] > broad[was - first]) spots.set(here, v);
+    }
+    for (let i = 0; i < count; i++) spot[i] = spots.get(names[i]);
+  };
+  settle();
+  for (let tries = 0, before = -1; tries < 4 && sharp.size > before; tries++) {
+    before = sharp.size;
+    for (let i = 0; i < index.length; i += 3) {
+      const a = index[i], b = index[i + 1], c = index[i + 2], A = spot[a - first], B = spot[b - first], C = spot[c - first];
+      if (A === B || B === C || A === C || !(wide(A, B, LONG) || wide(B, C, LONG) || wide(C, A, LONG))) continue;
+      if (faces(position, normals, A, B, C, a, b, c) < TIP && faces(position, normals, a, b, c, a, b, c) >= TIP) for (const v of [a, b, c]) sharp.add(cells[v - first]);
+    }
+    if (sharp.size > before) settle();
+  }
+  const slot = new Map(), swap = new Uint32Array(count);
   for (let i = 0; i < count; i++) {
-    const v = first + i, x = normals[v * 4], y = normals[v * 4 + 1], z = normals[v * 4 + 2];
-    const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
-    const facing = ax >= ay && ax >= az ? (x > 0 ? 0 : 1) : ay >= az ? (y > 0 ? 2 : 3) : z > 0 ? 4 : 5;
-    const at = (k) => Math.round(position[v * 3 + k] / cell) + 2048;
-    const key = ((at(0) * 4096 + at(1)) * 4096 + at(2)) * 6 + facing;
+    const v = first + i, to = spot[i], x = normals[v * 4], y = normals[v * 4 + 1], z = normals[v * 4 + 2];
+    const key = to * 6 + side[i];
     if (!slot.has(key)) slot.set(key, []);
     const same = slot.get(key);
-    let s = same.find((o) => !broad[i] || x * normals[o * 4] + y * normals[o * 4 + 1] + z * normals[o * 4 + 2] > 0.995 * 127 * 127);
-    if (s === undefined) same.push((s = v));
-    swap[i] = s;
+    let s = same.find((o) => !broad[i] || x * o.x + y * o.y + z * o.z > 0.995 * 127 * 127);
+    if (!s) {
+      let as = v;
+      if ([0, 1, 2].some((k) => position[v * 3 + k] !== position[to * 3 + k])) {
+        as = more.first + more.position.length / 3;
+        more.position.push(position[to * 3], position[to * 3 + 1], position[to * 3 + 2]);
+        more.normals.push(x, y, z, 127);
+      }
+      same.push((s = { x, y, z, as }));
+    }
+    swap[i] = s.as;
   }
   const out = new Uint32Array(index.length);
   let n = 0;
   for (let i = 0; i < index.length; i += 3) {
-    const a = swap[index[i] - first], b = swap[index[i + 1] - first], c = swap[index[i + 2] - first];
-    if (a === b || b === c || a === c) continue;
-    out[n++] = a;
-    out[n++] = b;
-    out[n++] = c;
+    const a = index[i] - first, b = index[i + 1] - first, c = index[i + 2] - first;
+    if (spot[a] === spot[b] || spot[b] === spot[c] || spot[a] === spot[c]) continue;
+    out[n++] = swap[a];
+    out[n++] = swap[b];
+    out[n++] = swap[c];
   }
   return out.slice(0, n);
+}
+
+/** How well a triangle from A to B to C lies along the surface that corners a, b and c came from: 1 is flat on it, below 0 is upside down. */
+function faces(p, normals, A, B, C, a, b, c) {
+  A *= 3; B *= 3; C *= 3; a *= 4; b *= 4; c *= 4;
+  const ux = p[B] - p[A], uy = p[B + 1] - p[A + 1], uz = p[B + 2] - p[A + 2], vx = p[C] - p[A], vy = p[C + 1] - p[A + 1], vz = p[C + 2] - p[A + 2];
+  const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+  const nx = normals[a] + normals[b] + normals[c], ny = normals[a + 1] + normals[b + 1] + normals[c + 1], nz = normals[a + 2] + normals[b + 2] + normals[c + 2];
+  return (x * nx + y * ny + z * nz) / (Math.sqrt((x * x + y * y + z * z) * (nx * nx + ny * ny + nz * nz)) || 1);
+}
+
+/** A typed array with a plain list added at its end. */
+function joined(array, list) {
+  const all = new array.constructor(array.length + list.length);
+  all.set(array);
+  all.set(list, array.length);
+  return all;
 }

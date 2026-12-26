@@ -25,18 +25,20 @@ export const VOICES = {
 export const MIX = {
   volume: 0.65, refDistance: 2.8, rolloff: 0.55,
   exhaust: 0.5, recorded: 0.9, intake: 0.42, valve: 0.38, starter: 0.31,
-  panel: 0.68, hinge: 0.24, tire: 0.21, suspension: 0.32,
+  panel: 0.68, hinge: 0.24, tire: 0.21, suspension: 0.32, brush: 0.2, winch: 0.3, creek: 0.055,
   cabinCutoff: 1080, cabinGain: 0.62, reflection: 0.19,
 };
 
 export const ROAD = {
   spacing: 0.29, maxRate: 21, treadHz: 430, stoneHz: 1460,
   rumble: 0.66, rumbleCutoff: 270, crunch: 0.36, recorded: 1.2,
+  mudSpacing: 0.17, mud: 1.1, slosh: 0.5, snowSpacing: 0.07, snow: 0.62, wade: 2.2,
 };
 
 export const POSITIONS = {
   engine: [0.22, 1, 0], exhaust: [3.15, 0.51, -0.54], dash: [1.04, 1.18, 0.32],
   front: [0, 0.48, 0], rear: [2.38, 0.48, 0], case: [1.4, 0.52, 0],
+  winch: [-0.55, 0.87, 0],
   strapL: [-0.32, 1.18, 0.65], strapR: [-0.32, 1.18, -0.65],
 };
 

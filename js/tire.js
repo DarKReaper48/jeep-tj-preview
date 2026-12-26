@@ -4,6 +4,8 @@
 // together, so the tread lifts off smoothly beside a rock and lies over an edge instead of being cut by it.
 // The shape it settles in carries the load and is also the shape that is drawn (see tread.js).
 
+import { surfacesAt } from './surfaces.js';
+
 export const SPOKES = 57; // per row, from -105 to +105 degrees around straight down
 export const ROWS = [-0.14, -0.07, 0, 0.07, 0.14]; // metres across the tread
 const COUNT = ROWS.length;
@@ -35,8 +37,8 @@ export function stiffness(psi, { width, aspect, rim }) {
 
 /**
  * What a pressure does to a tire. The stiffness follows the equation above. The rest are estimates, scaled
- * from a `known` pressure at which the grip and drag are as given: grip rises a little as the tread wraps
- * over more rock, and the tire drags and leans more on softer sidewalls.
+ * from a `known` pressure at which they are as given: the tire drags and leans more on softer sidewalls, and grips
+ * each kind of ground a little better as more of the tread lies on it (see surfaces.js).
  */
 export function inflate(psi, size, radius, load = 5000) {
   const soft = size.known / psi, sink = load / stiffness(psi, size);
@@ -47,7 +49,7 @@ export function inflate(psi, size, radius, load = 5000) {
   tire.settle(120);
   let lift = 0;
   for (let n = 0; n < NODES; n++) lift += tire.push[n] * COS[n % SPOKES] ** 2;
-  return { psi, spring: load / lift, grip: size.grip * soft ** 0.06, drag: size.drag * soft ** 0.5, give: soft ** 0.5 };
+  return { psi, spring: load / lift, on: surfacesAt(psi, size.known), drag: size.drag * soft ** 0.5, give: soft ** 0.5 };
 }
 
 export class Tire {
@@ -58,6 +60,8 @@ export class Tire {
     this.depth = new Float64Array(NODES); // how far the tread is pushed in
     this.push = new Float64Array(NODES); // share of the load on each spoke, in metres of spring
     this.normal = new Float64Array(NODES * 3); // of the ground under each spoke that carries load
+    this.under = new Uint8Array(NODES); // which surface that is
+    this.damp = new Float32Array(NODES); // and how wet, 0 to 1
     this.known = new Uint8Array(NODES);
     this.shift = [0, 0]; // how far the tread is dragged from under the hub, forward and to the left
     this.middle = 0; // angle of the middle of the footprint
@@ -130,7 +134,7 @@ export class Tire {
     return last >= 0;
   }
 
-  /** Where to find which way the ground faces under a spoke. Looked up every fourth step. */
+  /** Where to find which way the ground faces under a spoke. Looked up every fourth step, with what it is made of. */
   facing(world, n, x, z) {
     const { normal } = this, k = n * 3;
     if (!this.known[n] || !((n + this.tick) & 3)) {
@@ -138,6 +142,8 @@ export class Tire {
       normal[k] = g[0];
       normal[k + 1] = g[1];
       normal[k + 2] = g[2];
+      if (world.surfaceAt) this.under[n] = world.surfaceAt(x, z);
+      if (world.wetAt) this.damp[n] = world.wetAt(x, z);
       this.known[n] = 1;
     }
     return k;

@@ -14,6 +14,8 @@ export class TrailDriver {
     this.index = 0;
     this.stuck = 0;
     this.backing = 0;
+    this.tries = 0; // how often it has backed off at the same spot
+    this.spotOf = 0;
   }
 
   /** A trail point by number: round and round on a loop, stopping at the ends of a road. */
@@ -48,20 +50,18 @@ export class TrailDriver {
     return this.pace[i];
   }
 
-  /** Index of the closest trail point. On a road, stays with the stretch it is on where two run side by side. */
+  /** Index of the closest trail point. Where two stretches run side by side, or one over the other, stays with the one it is on. */
   nearest(x, z) {
     const P = this.points, find = (from, to) => {
       let best = 1e9, at = from;
       for (let i = from; i < to; i++) {
-        const d = (P[i][0] - x) ** 2 + (P[i][1] - z) ** 2;
+        const p = P[this._wrap(i)], d = (p[0] - x) ** 2 + (p[1] - z) ** 2;
         if (d < best) [best, at] = [d, i];
       }
       return [best, at];
     };
-    if (!this.closed) {
-      const [d, i] = find(Math.max(0, this.index - 25), Math.min(P.length, this.index + 26));
-      if (d < 16) return i;
-    }
+    const [d, i] = this.closed ? find(this.index - 25, this.index + 26) : find(Math.max(0, this.index - 25), Math.min(P.length, this.index + 26));
+    if (d < 16) return this._wrap(i);
     return find(0, P.length)[1];
   }
 
@@ -91,7 +91,9 @@ export class TrailDriver {
     const lost = ahead < 0.4 * Math.hypot(ahead, side);
     const angle = lost ? Math.sign(side || 1) * 0.6 : Math.atan2(2 * sim.wheelbase * side, ahead * ahead + side * side);
     const c = sim.controls;
-    const target = lost ? 1.6 : this.speedAt(this.index + Math.round((0.6 * Math.max(0, v)) / this.step));
+    if (this.tries && Math.abs(this.index - this.spotOf) * this.step > 9) this.tries = 0;
+    // Where there was not enough grip to crawl up, each new run is a little faster.
+    const target = lost ? 1.6 : (1 + 0.3 * Math.min(3, this.tries)) * this.speedAt(this.index + Math.round((0.6 * Math.max(0, v)) / this.step));
     sim.lowRange = target < 2.6 || v < 2.4;
     if (this.backing > 0) {
       // Back off a little and take another run at it.
@@ -110,7 +112,9 @@ export class TrailDriver {
     if (this.stuck > 3) {
       this.stuck = 0;
       this.push = 0;
-      this.backing = 1.6;
+      this.backing = 1.6 + 0.4 * Math.min(3, this.tries);
+      this.tries++;
+      this.spotOf = this.index;
     }
   }
 }

@@ -21,6 +21,7 @@
 <div id="stage">
 <main id="app" data-mode="drive">
   <canvas id="view" aria-label="The Jeep on a dusty hilltop trail. Drag to look around, tap a door or the hood to open it."></canvas>
+  <div id="points" class="driving" role="group" aria-label="Winch points within reach" hidden></div>
 
   <h1 class="sr">Jeep TJ</h1>
   <header id="topbar">
@@ -63,6 +64,24 @@
           <input id="psi" type="range" min="5" max="35" step="1">
           <button type="button" id="drop" title="Shortcut: F">Drop test</button>
         </div>
+        <div class="tuned">
+          <h2>Suspension <button type="button" id="stock">Reset</button></h2>
+          <p><label for="lift">Ride height</label> <output id="liftNow" for="lift"></output></p>
+          <input id="lift" type="range" step="0.5">
+          <p><label for="spring">Springs</label> <output id="springNow" for="spring"></output></p>
+          <input id="spring" type="range" step="5">
+          <p><label for="shock">Shocks</label> <output id="shockNow" for="shock"></output></p>
+          <input id="shock" type="range" step="1">
+        </div>
+        <div>
+          <h2>Picture</h2>
+          <div id="pictures" class="either" role="group" aria-label="Picture"></div>
+          <p id="pictureNow"></p>
+        </div>
+        <div>
+          <h2>Forces</h2>
+          <button type="button" data-toggle="forces" aria-pressed="false" title="Shortcut: G">Show forces</button>
+        </div>
         <div>
           <h2><label for="volume">Sound</label></h2>
           <div class="sound">
@@ -93,7 +112,10 @@
             <div><dt><kbd>X</kbd></dt><dd>X-ray</dd></div>
             <div><dt><kbd>M</kbd></dt><dd>Mute</dd></div>
             <div><dt><kbd>F</kbd></dt><dd>Drop test</dd></div>
+            <div><dt><kbd>G</kbd></dt><dd>Forces</dd></div>
             <div><dt><kbd>R</kbd></dt><dd>Start over</dd></div>
+            <div><dt><kbd>V</kbd></dt><dd>Winch</dd></div>
+            <div class="long"><dt><kbd>E</kbd><kbd>Q</kbd></dt><dd>Winch in, winch out</dd></div>
             <div class="long"><dt><kbd>Space</kbd></dt><dd>Hold the brakes</dd></div>
           </dl>
         </div>
@@ -125,11 +147,52 @@
     <p id="angles"></p>
   </section>
 
+  <section id="forces" class="driving" aria-label="Forces" hidden>
+    <div class="corners">
+      <div class="corner" data-wheel="fl"><h3>Front left</h3><p><b>0</b> kg</p><i></i><p><span></span></p><small></small></div>
+      <div class="corner" data-wheel="fr"><h3>Front right</h3><p><b>0</b> kg</p><i></i><p><span></span></p><small></small></div>
+      <svg viewBox="-48 -62 96 124" aria-hidden="true">
+        <path d="M-15-52h30q6 0 6 7v90q0 7-6 7h-30q-6 0-6-7v-90q0-7 6-7Z"/><path d="M-27-40h54M-27 40h54"/>
+        <g data-tire><rect x="-34" y="-54" width="14" height="28" rx="4"/></g><g data-tire><rect x="20" y="-54" width="14" height="28" rx="4"/></g>
+        <g data-tire><rect x="-34" y="26" width="14" height="28" rx="4"/></g><g data-tire><rect x="20" y="26" width="14" height="28" rx="4"/></g>
+        <circle data-f="dot" r="6"/>
+      </svg>
+      <div class="corner" data-wheel="rl"><h3>Rear left</h3><p><b>0</b> kg</p><i></i><p><span></span></p><small></small></div>
+      <div class="corner" data-wheel="rr"><h3>Rear right</h3><p><b>0</b> kg</p><i></i><p><span></span></p><small></small></div>
+    </div>
+    <p class="tipping"><b data-f="tip"></b> <span data-f="over"></span></p>
+    <p><b data-f="front"></b> <span>of the weight on the front</span></p>
+    <button type="button" class="icon" id="closeForces" aria-label="Hide forces" title="Hide forces (G)">
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg>
+    </button>
+  </section>
+
+  <section id="winching" class="driving" aria-label="Winch" hidden>
+    <p><b id="winchTo"></b> <span id="winchFar"></span></p>
+    <p id="winchLoad"><i></i><span id="winchPull"></span></p>
+    <div>
+      <button type="button" id="pullIn" aria-pressed="false" title="Shortcut: E">Pull in</button>
+      <button type="button" id="letOut" aria-pressed="false" title="Shortcut: Q">Let out</button>
+      <button type="button" id="other">Change</button>
+      <button type="button" id="unhook" title="Shortcut: V">Unhook</button>
+    </div>
+  </section>
+
+  <section id="choosing" class="driving" aria-label="Winch points" hidden>
+    <p><b>Pick a winch point</b> <span id="howMany"></span></p>
+    <p id="weakOnes"><i></i>Weak</p>
+    <div>
+      <button type="button" id="takeBest" title="Shortcut: V">Best one</button>
+      <button type="button" id="dontHook" title="Shortcut: Esc">Cancel</button>
+    </div>
+  </section>
+
   <section id="dash" class="dash driving" aria-label="Dash">
     <div id="switches" role="group" aria-label="Engine and axles">
       <button type="button" id="ignition" title="Shortcut: I">Start engine</button>
       <button type="button" data-toggle="low" aria-pressed="true" title="Low range">4-Lo</button>
       <button type="button" data-toggle="lockers" aria-pressed="false" title="Lock both axles">Lockers</button>
+      <button type="button" id="winch" aria-pressed="false" title="Shortcut: V" hidden>Winch</button>
     </div>
     <div id="gauges" role="group" aria-label="Gauges">
       <div class="speed"><b data-g="speed">0</b><span>km/h</span></div>

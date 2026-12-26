@@ -10,8 +10,10 @@ sources can be found again.
 | --- | --- |
 | `sky/` | The skies Kiara 1 to 9: one sandstone ridge in South Africa, photographed nine times between dawn and dusk |
 | `ground/` | Dirt Floor, Dry Ground Rocks, Withered Grass, Rocky Trail, Rock Face 03, Sandstone Cracks |
+| `soft/` | Brown Mud 03, Snow 01, Snow 02, Sand 03 |
 | `rocks/` | Namaqualand boulders, rocks and stones, and Dead Tree Trunk |
 | `plants/` | Grass Medium 01 and 02, Searsia Burchellii, Searsia Lucida, Wild Rooibos Bush |
+| `trees/` | Fir Sapling, Fir Sapling Medium, Pine Sapling Small, Pine Sapling Medium |
 | `drum/` | Barrel 03 |
 
 ## What was changed
@@ -22,5 +24,7 @@ sources can be found again.
 - **Ground, rocks and drum.** Shrunk and packed: colour in one picture, height, slope and roughness in another. The rock
   shapes were simplified to between 50 and 2,600 triangles, with their fine detail kept in the normal map.
 - **Plants.** Each scan was photographed from several sides and rebuilt from flat cut-out cards.
+- **Trees.** The boughs were photographed one by one onto cut-out cards. The trunks were rebuilt along their own line, with the scan's bark
+  repeated along them, so that each tree can be as thick as it needs to be.
 
 Files that begin with `512` are for phones and those that begin with `1k` are for computers.

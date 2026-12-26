@@ -6,12 +6,16 @@ import * as THREE from 'three';
 import { loadGrey, loadGround, loadPair, loadTexture } from './assets.js';
 import { CELL, Canyon, HALF, readHeights } from './canyon.js';
 import { Daylight } from './daylight.js';
+import { ASIDE, LEANING, instanceLeans } from './lean.js';
 import { Outdoors } from './light.js';
 import { Dust, noiseMap, smooth, still } from './scenery.js';
 import { rng } from './terrain.js';
+import { Thicket } from './thicket.js';
+import { canyonWoods } from './woods.js';
 
 const BASE = 'scene/pritchett/';
 const QUADS = 32, SIDE = QUADS + 1, FINEST = 4, LEVELS = 9; // squares of 4 m to 1024 m, each 32 x 32 pieces
+const STEPS = 4096; // heights are kept in steps of a quarter of a millimetre, so that they add up exactly
 const SHARP = 0, CLOSE = 5; // the finest ones are only for the big obstacles; these many know the trail and its marks
 const DIRT = [0.42, 0.24, 0.135]; // the red dust of the place
 const SEASON = { lat: 38.53, dec: -7.5, ground: [0.3, 0.185, 0.12], rock: [0.36, 0.19, 0.115] }; // the middle of October
@@ -27,8 +31,9 @@ export async function openCanyon(renderer, { lite, rocks, plants, count }) {
   ].map(count));
   const terrain = await count(Canyon.load(shapes, shade, stain));
   const outdoors = new Outdoors(renderer, daylight, { lite, wide: { open: light.tex, dirt: DIRT } });
-  const scenery = new CanyonView(terrain, outdoors, { ground, colour, light, far, bushes, stone, shapes, leaves }, { lite });
-  return { terrain, daylight, outdoors, scenery };
+  const woods = new Thicket(terrain, canyonWoods(terrain, bushes));
+  const scenery = new CanyonView(terrain, woods, outdoors, { ground, colour, light, far, stone, shapes, leaves }, { lite });
+  return { terrain, woods, daylight, outdoors, scenery };
 }
 
 /**
@@ -39,9 +44,19 @@ const SQUARE = {
   pars: 'attribute vec2 high; attribute vec4 facing, under; uniform vec3 uEye; uniform float uSplit, uSharp;',
   place: `
     vec4 flat_ = modelMatrix * vec4(position.x, 0.0, position.z, 1.0);
-    float size_ = length(modelMatrix[0].xyz), span = size_ < 6.0 ? uSharp : uSplit * 2.0 * size_, slide = smoothstep(0.76 * span, 0.98 * span, distance(flat_.xz, uEye.xz));
-    transformed = vec3(position.x, mix(high.x, high.y, slide) + position.y * size_ * 0.07, position.z);
-    transformed.xz += under.xy * (1.0 - slide) / size_;`,
+    float size_ = modelMatrix[0].x, span = size_ < 6.0 ? uSharp : uSplit * 2.0 * size_, slide = smoothstep(0.76 * span, 0.98 * span, distance(flat_.xz, uEye.xz));
+    vec2 shift_ = under.xy * (1.0 - slide);
+    transformed = vec3(position.x, floor(mix(high.x, high.y, slide) * ${STEPS}.0 + 0.5) / ${STEPS}.0 + position.y * size_ * 0.07, position.z);
+    transformed.xz += shift_ / size_;`,
+  // Two squares side by side must put their shared corners on exactly the same spot, or the picture shows through in a
+  // dotted line. So this adds up numbers that a float holds exactly, and only then turns them to the camera.
+  project: `
+    vec3 from_ = modelMatrix[3].xyz - floor(cameraPosition) + vec3(position.x * size_, transformed.y, position.z * size_);
+    from_.xz += shift_;
+    mvPosition = vec4(mat3(viewMatrix) * (from_ - fract(cameraPosition)), 1.0);
+    gl_Position = projectionMatrix * mvPosition;
+    // The skirt counts as half a percent farther off than it is, so that it only shows where there is nothing else.
+    if (position.y < 0.0) gl_Position.z = (projectionMatrix * vec4(mvPosition.xyz * 1.005, 1.0)).z / 1.005;`,
 };
 
 /** GLSL: the canyon's surfaces, up close and from far away. */
@@ -57,8 +72,11 @@ const GROUND = {
       vec4 c = textureGrad(uGround, vec3(p * k, i), dx * k, dy * k);
       return vec4(c.rgb / 0.35, c.a); // stored relative to its own average
     }
-    /** A wall seen from one side: q runs along it and up, lie is the height among its beds. Slope along and up it in tilt. */
-    vec3 wallAt(vec2 q, vec2 qx, vec2 qy, float lie, float height, float sheer, float ledge, out vec3 tone, out vec2 tilt) {
+    /**
+     * A wall seen from one side: q runs along it and up, and changes by qx and qy from pixel to pixel. lie is the
+     * height among its beds, smooth_ how much of it is worn smooth. Slope along and up it in tilt.
+     */
+    vec3 wallAt(vec2 q, vec2 qx, vec2 qy, float lie, float smooth_, out float streak, out vec2 tilt) {
       vec2 s, s2;
       vec4 beds = photo(4, vec2(q.x, lie), qx, qy, 1.0, s), wall = photo(5, q, qx, qy, 1.0, s2);
       #ifdef FINE
@@ -67,20 +85,10 @@ const GROUND = {
         beds.rgb = mix(beds.rgb, big.rgb, 0.5);
         s = 0.7 * s + 0.9 * s3;
       #endif
-      vec4 layer = texture2D(uNoise, vec2(q.x * 0.0011, lie * 0.021)), thin = texture2D(uNoise, vec2(q.x * 0.004 + 0.5, lie * 0.083));
-      float smoothWall = sheer * smoothstep(0.42, 0.58, layer.g);
-      tone = mix(vec3(0.27, 0.115, 0.068), vec3(0.45, 0.255, 0.155), smoothstep(0.3, 0.7, layer.r * 0.6 + thin.r * 0.4));
-      tone = mix(tone, vec3(0.2, 0.1, 0.085), 0.55 * smoothstep(0.62, 0.78, thin.g));
-      float streak = texture2D(uNoise, vec2(q.x * 0.045, height * 0.0035)).b * 0.6 + texture2D(uNoise, vec2(q.x * 0.19, height * 0.009)).b * 0.4;
-      tone = mix(tone, vec3(0.085, 0.05, 0.042), 0.72 * sheer * smoothstep(0.52, 0.72, streak + 0.1 * layer.b));
-      tilt = mix(s, s2, smoothWall) + vec2(0.0, 0.28 * (0.5 - thin.a));
-      if (ledge > 0.01) {
-        // A ledge is a stack of beds, each worn back a little under the next.
-        float a = texture2D(uNoise, vec2(q.x * 0.012, lie * 0.21)).g, b = texture2D(uNoise, vec2(q.x * 0.012, lie * 0.21 + 0.004)).g, c = texture2D(uNoise, vec2(q.x * 0.021 + 0.3, lie * 0.47)).r;
-        tone *= mix(1.0, 0.42, ledge * max(smoothstep(0.56, 0.7, a), 0.6 * smoothstep(0.6, 0.7, c)));
-        tilt.y += ledge * clamp((a - b) * 9.0, -0.6, 0.6);
-      }
-      return mix(beds.rgb, wall.rgb, smoothWall);
+      const vec2 wide = vec2(0.045, 0.0035), slim = vec2(0.19, 0.009);
+      streak = textureGrad(uNoise, q * wide, qx * wide, qy * wide).b * 0.6 + textureGrad(uNoise, q * slim, qx * slim, qy * slim).b * 0.4;
+      tilt = mix(s, s2, smooth_);
+      return mix(beds.rgb, wall.rgb, smooth_);
     }`,
   colour: `
     vec3 P = vWorld, Dx = dFdx(P), Dy = dFdy(P), up = inverseTransformDirection(normalize(vNormal), viewMatrix);
@@ -91,7 +99,7 @@ const GROUND = {
       up = vec3(normalize(up.xz + 1e-4) * sqrt(max(0.0, 1.0 - lie_ * lie_)), lie_).xzy;
     }
     vec4 nA = texture2D(uNoise, p * 0.021), nB = texture2D(uNoise, p * 0.11 + 0.3), nC = texture2D(uNoise, p * 0.0023 + 0.1);
-    float away = distance(P, cameraPosition), nearBy = vPlace.w;
+    float away = distance(P, cameraPosition), nearBy = min(1.0, vPlace.w * 255.0 / 127.0);
     vec3 real = texture2D(uColour, p / 6144.0 + 0.5).rgb;
     float green = texture2D(uOpen, p / 6144.0 + 0.5).g;
     float side = abs(vPlace.x * 255.0 - 127.0) / 20.0;
@@ -99,6 +107,8 @@ const GROUND = {
     float rocky = max(steep, smoothstep(0.985, 0.94, up.y + (nB.r - 0.5) * 0.03 + (nA.g - 0.5) * 0.02));
     float trail = (1.0 - smoothstep(1.0, 1.9, side + (nB.r - 0.5) * 1.1)) * nearBy;
     float off = side - 0.76, rut = exp(-off * off / 0.045) * trail * (1.0 - rocky);
+    // Loose sand, in the same places as the tires feel it.
+    float loose = smoothstep(0.38, 0.62, (vPlace.w * 255.0 - 127.0) / 128.0 + (nB.g - 0.5) * 0.12) * (1.0 - rocky);
     // The laser's brightness holds the marks tires have left on the ledges, and tells sand from rock.
     float mark = mix(1.0, clamp(vPlace.y / 0.56, 0.42, 1.45), nearBy);
 
@@ -107,7 +117,7 @@ const GROUND = {
     vec4 c;
     // Loose ground: trail, stony soil, sand.
     if (steep < 0.99) {
-      float sandy = smoothstep(0.42, 0.62, nA.r * 0.5 + nB.g * 0.3 + nA.b * 0.2 + 0.25 * rut);
+      float sandy = max(loose, smoothstep(0.42, 0.62, nA.r * 0.5 + nB.g * 0.3 + nA.b * 0.2 + 0.25 * rut));
       vec4 a = photo(1, p, dx, dy, 1.0, s);
       vec2 sa = s;
       c = photo(2, p, dx, dy, 1.0, s);
@@ -117,7 +127,7 @@ const GROUND = {
       #ifdef FINE
         if (trail > 0.02) {
           c = photo(0, p, dx, dy, 1.0, s);
-          m = smoothstep(-0.1, 0.1, trail * (1.0 - 0.5 * rut) - 0.5 + (c.a - a.a) * 0.3);
+          m = smoothstep(-0.1, 0.1, trail * (1.0 - 0.5 * rut) * (1.0 - loose) - 0.5 + (c.a - a.a) * 0.3);
           a = mix(a, c, m);
           sa = mix(sa, s, m);
         }
@@ -126,10 +136,12 @@ const GROUND = {
         // Slickrock.
         c = photo(3, p, dx, dy, 1.0, s);
         #ifdef FINE
-          vec2 s2;
-          vec4 c2 = photo(3, vec2(-p.y, p.x), vec2(-dx.y, dx.x), vec2(-dy.y, dy.x), 0.31, s2);
-          c = mix(c, c2, 0.5);
-          s = 0.6 * s + 0.6 * vec2(s2.y, -s2.x);
+          if (uTaps > 6.5) {
+            vec2 s2;
+            vec4 c2 = photo(3, vec2(-p.y, p.x), vec2(-dx.y, dx.x), vec2(-dy.y, dy.x), 0.31, s2);
+            c = mix(c, c2, 0.5);
+            s = 0.6 * s + 0.6 * vec2(s2.y, -s2.x);
+          }
         #endif
         c.rgb = mix(vec3(1.0), c.rgb, 1.35);
         m = smoothstep(-0.14, 0.14, rocky - 0.5 + (c.a - a.a) * 0.25);
@@ -143,23 +155,41 @@ const GROUND = {
     // Wheel tracks: sand worn smooth and pale, with a rougher crown between them.
     look = mix(look, vec3(1.16), 0.55 * rut) * (1.0 - 0.1 * trail * (1.0 - rut) * (1.0 - rocky));
     push *= 1.0 - 0.6 * rut;
+    if (loose > 0.01) {
+      // Loose sand: paler and finer, few pebbles, and churned into soft lumps.
+      vec2 q = mat2(0.8, 0.6, -0.6, 0.8) * p * 0.051;
+      float lump = texture2D(uNoise, q).a, small = texture2D(uNoise, p * 0.19).a;
+      vec2 lean_ = vec2(texture2D(uNoise, q + vec2(0.0041, 0.0031)).a, texture2D(uNoise, q + vec2(-0.0031, 0.0041)).a) - lump;
+      look = mix(look, vec3(1.1, 1.06, 1.0) * (0.9 + 0.12 * lump + 0.08 * small), 0.66 * loose);
+      push = mix(push, 0.4 * push + 0.55 * vec3(lean_.x, 0.0, lean_.y), loose);
+      base = mix(base, real * vec3(1.32, 1.16, 0.98), 0.75 * loose);
+    }
     if (steep > 0.01) {
       // Walls: beds of rock seen from the side, with dark desert varnish running down the sheer ones.
       float lie = P.y + 5.0 * (nC.r - 0.5) + 0.9 * (nA.r - 0.5), sheer = smoothstep(0.55, 0.25, up.y) * (1.0 - 0.75 * vStain.w);
-      // Seen from the south or north, from the east or west, or a little of both near the corners.
-      float turn = smoothstep(0.38, 0.62, abs(up.z) / (abs(up.x) + abs(up.z) + 1e-4));
-      vec3 side_ = vec3(0.0), tone = vec3(0.0), way = vec3(0.0), t1;
+      // The beds run on round every corner.
+      float round_ = dot(p, vec2(0.8, 0.6)), ledge = vStain.w;
+      vec4 layer = texture2D(uNoise, vec2(round_ * 0.0011, lie * 0.021)), thin = texture2D(uNoise, vec2(round_ * 0.004 + 0.5, lie * 0.083));
+      vec3 tone = mix(vec3(0.27, 0.115, 0.068), vec3(0.45, 0.255, 0.155), smoothstep(0.3, 0.7, layer.r * 0.6 + thin.r * 0.4));
+      tone = mix(tone, vec3(0.2, 0.1, 0.085), 0.55 * smoothstep(0.62, 0.78, thin.g));
+      // A ledge is a stack of beds, each worn back a little under the next.
+      float bed = texture2D(uNoise, vec2(round_ * 0.012, lie * 0.21)).g, over = texture2D(uNoise, vec2(round_ * 0.012, lie * 0.21 + 0.004)).g, low_ = texture2D(uNoise, vec2(round_ * 0.021 + 0.3, lie * 0.47)).r;
+      float dim = mix(1.0, 0.42, ledge * max(smoothstep(0.56, 0.7, bed), 0.6 * smoothstep(0.6, 0.7, low_)));
+      // The photographs are laid on from the nearest of eight directions, so that they are hardly stretched, with a
+      // narrow blend between two of them: where both show, the picture is a blur.
+      float eighth = atan(up.z, up.x + 1e-5) * 1.2732395, turn = smoothstep(0.42, 0.58, fract(eighth)), streak = 0.0, one;
+      vec3 side_ = vec3(0.0), way = vec3(0.0);
       vec2 tilt;
-      if (turn > 0.01) {
-        side_ += turn * wallAt(P.xy, Dx.xy, Dy.xy, lie, P.y, sheer, vStain.w, t1, tilt);
-        tone += turn * t1;
-        way += turn * vec3(tilt.x, -tilt.y, 0.0);
+      for (int i = 0; i < 2; i++) {
+        float much = i == 0 ? 1.0 - turn : turn, angle = (floor(eighth) + float(i)) * 0.7853982;
+        if (much < 0.01) continue;
+        vec2 along = vec2(-sin(angle), cos(angle));
+        side_ += much * wallAt(vec2(dot(p, along), P.y), vec2(dot(dx, along), Dx.y), vec2(dot(dy, along), Dy.y), lie, sheer * smoothstep(0.42, 0.58, layer.g), one, tilt);
+        streak += much * one;
+        way += much * vec3(tilt.x * along.x, -tilt.y, tilt.x * along.y);
       }
-      if (turn < 0.99) {
-        side_ += (1.0 - turn) * wallAt(P.zy, Dx.zy, Dy.zy, lie, P.y, sheer, vStain.w, t1, tilt);
-        tone += (1.0 - turn) * t1;
-        way += (1.0 - turn) * vec3(0.0, -tilt.y, tilt.x);
-      }
+      way.y -= 0.28 * (0.5 - thin.a) + ledge * clamp((bed - over) * 9.0, -0.6, 0.6);
+      tone = mix(tone, vec3(0.085, 0.05, 0.042), 0.72 * sheer * smoothstep(0.52, 0.72, streak + 0.1 * layer.b)) * dim;
       base = mix(base, mix(real * 1.05, tone, 0.45 + 0.35 * sheer), steep);
       look = mix(look, side_, steep);
       push = mix(push, way / 0.35, steep);
@@ -210,8 +240,8 @@ function simpler(shape, cells) {
 }
 
 export class CanyonView {
-  constructor(terrain, outdoors, { ground, colour, light, far, bushes, stone, shapes, leaves }, { lite = false } = {}) {
-    Object.assign(this, { terrain, outdoors, lite, light, shapes });
+  constructor(terrain, woods, outdoors, { ground, colour, light, far, stone, shapes, leaves }, { lite = false } = {}) {
+    Object.assign(this, { terrain, woods, outdoors, lite, light, shapes });
     this.object = new THREE.Group();
     this.noise = noiseMap();
     this.pictures = [ground.colour, ground.slope, colour, light.tex, this.noise.tex];
@@ -224,7 +254,8 @@ export class CanyonView {
     this._country();
     this._skyline(far);
     this._stones(stone, shapes);
-    if (leaves.shapes) this._plants(leaves, bushes);
+    if (leaves.shapes) this._plants(leaves);
+    outdoors.uniforms.uSplat.value = this.noise.tex;
     this.dust = new Dust(outdoors, this.noise, { lite, colour: DIRT });
     this.object.add(this.dust.object);
     this.walls = new Float32Array(64);
@@ -247,10 +278,11 @@ export class CanyonView {
     this.rim = [];
     const edge = (first, step, turn) => {
       for (let n = 0; n < SIDE; n++) {
-        const k = first + n * step, low = at.length / 3;
-        at.push(at[k * 3], -1, at[k * 3 + 2]);
-        this.rim.push(k);
-        if (n) index.push(...(turn ? [k - step, low - 1, k, k, low - 1, low] : [k - step, k, low - 1, k, low, low - 1]));
+        const k = first + n * step, top = at.length / 3, low = top + 1;
+        // A hair below nothing marks the top of it, which is drawn just behind the ground's own edge.
+        for (const y of [-1e-7, -1]) at.push(at[k * 3], y, at[k * 3 + 2]);
+        this.rim.push(k, k);
+        if (n) index.push(...(turn ? [top - 2, low - 2, top, top, low - 2, low] : [top - 2, top, low - 2, top, low, low - 2]));
       }
     };
     edge(0, 1, false);
@@ -273,6 +305,7 @@ export class CanyonView {
         vNormal = normalize(transformedNormal);
         vPlace = place;
         vStain = stain * vec4(1.0, 1.0, 1.0 - slide, 1.0);`,
+      project: SQUARE.project,
       ...GROUND,
       open: 'vPlace.z',
       uniforms: { ...shared, ...this.surfaces },
@@ -285,7 +318,6 @@ export class CanyonView {
       fragmentShader: 'void main() { gl_FragColor = vec4(1.0); }',
     });
     this.ground = new THREE.Group();
-    this.ground.renderOrder = -1;
     this.object.add(this.ground);
   }
 
@@ -308,7 +340,7 @@ export class CanyonView {
     geometry.boundingSphere = new THREE.Sphere();
     s.mesh = still(new THREE.Mesh(geometry, this.groundMaterial));
     s.mesh.receiveShadow = true;
-    s.mesh.renderOrder = -1;
+    s.mesh.renderOrder = 0.5; // after everything that hides some of it
     s.shadow = this.outdoors.cast(geometry, { material: this.hide });
     this.ground.add(s.mesh);
     return s;
@@ -318,7 +350,7 @@ export class CanyonView {
   _make(level, i, j, key) {
     const T = this.terrain, s = this._blank(), size = FINEST << level, step = size / QUADS, x0 = i * size, z0 = j * size;
     const W = SIDE + 4, H = (this.work ??= new Float32Array(W * W)), at = (a, b) => H[(b + 2) * W + a + 2];
-    for (let b = -2; b < SIDE + 2; b++) for (let a = -2; a < SIDE + 2; a++) H[(b + 2) * W + a + 2] = T.shape(x0 + a * step, z0 + b * step);
+    for (let b = -2; b < SIDE + 2; b++) for (let a = -2; a < SIDE + 2; a++) H[(b + 2) * W + a + 2] = Math.round(T.shape(x0 + a * step, z0 + b * step) * STEPS) / STEPS;
     let low = 1e9, high = -1e9;
     for (let b = 0; b < SIDE; b++) {
       for (let a = 0; a < SIDE; a++) {
@@ -355,7 +387,7 @@ export class CanyonView {
             const line = T.loop.near(x, z);
             shade = bright * 255;
             if (line) side = Math.min(254, Math.max(0, 127 + line[0] * 20));
-            close = line ? 255 * smooth(24, 17, Math.abs(line[0])) : 0;
+            close = line ? 127 * smooth(24, 17, Math.abs(line[0])) + 128 * T.sand(x, z, line) : 0;
           }
           // Hollows and the feet of ledges see less of the sky.
           const r = 1.1 + step, m = T.near, d = (m.at(x + r, z) + m.at(x - r, z) + m.at(x, z + r) + m.at(x, z - r)) / 4 - m.at(x, z);
@@ -492,6 +524,22 @@ export class CanyonView {
     this.shown = out;
   }
 
+  /**
+   * Get the ground ready for a camera that is about to cut to `eye`, a little every frame, so that the first picture from
+   * there is as sharp as the rest. True once it is all there.
+   */
+  prepare(eye) {
+    const at = this.shared.uEye.value, here = at.clone(), top = LEVELS - 1, n = HALF / (FINEST << top);
+    let whole = true;
+    at.copy(eye);
+    this.hurry = this.missed = false;
+    this.until = performance.now() + (this.lite ? 3 : 2);
+    for (let j = -n; j < n; j++) for (let i = -n; i < n; i++) whole = this._pick(top, i, j, []) && whole;
+    whole &&= !this.missed;
+    at.copy(here);
+    return whole;
+  }
+
   /** The whole map in one coarse piece, for the shadows of far-off walls. */
   _country() {
     const T = this.terrain, step = this.lite ? 16 : 8, n = (2 * HALF) / step, p = new Float32Array(n * n * 3), index = new Uint32Array((n - 1) * (n - 1) * 6);
@@ -589,8 +637,12 @@ export class CanyonView {
         vec3 real = texture2D(uColour, vWorld.xz / 6144.0 + 0.5).rgb;
         ${shapes ? 'float grain = dot(texture2D(map, vMapUv).rgb, vec3(0.2126, 0.7152, 0.0722)) / 0.1;' : 'float grain = 1.0;'}
         float n = texture2D(uNoise, vWorld.xz * 0.5 + vWorld.y * 0.31).b, high = vWorld.y - vFoot.x;
-        vec3 c = mix(real, vec3(0.34, 0.165, 0.1), 0.45) * mix(1.0, clamp(grain, 0.3, 1.9), 0.85) * vFoot.y;
-        c = mix(c, vec3(0.1, 0.06, 0.05), 0.4 * smoothstep(0.55, 0.8, n) * smoothstep(0.3, 0.8, facing.y));
+        // The same warm rock as the ground, with its photograph laid on at full size: a scan of a small stone is a blur on a big one.
+        real *= vec3(1.1, 0.97, 0.84);
+        vec3 lay = pow(abs(facing), vec3(4.0));
+        float bed = (texture(uGround, vec3(vWorld.xz / 3.4, 3.0)).g * lay.y + texture(uGround, vec3(vWorld.xy / 4.6, 5.0)).g * lay.z + texture(uGround, vec3(vWorld.zy / 4.6, 5.0)).g * lay.x) / (0.35 * (lay.x + lay.y + lay.z));
+        vec3 c = mix(real, vec3(0.34, 0.165, 0.1), 0.45) * mix(1.0, clamp(grain, 0.3, 1.9), 0.85) * mix(1.0, clamp(bed, 0.3, 1.8), 0.75) * vFoot.y;
+        c = mix(c, vec3(0.1, 0.06, 0.05), 0.25 * smoothstep(0.55, 0.8, n) * smoothstep(0.3, 0.8, facing.y));
         c = mix(c, real * (0.75 + 0.4 * n), 0.8 * smoothstep(0.2, 0.0, high - 0.1 * n) + 0.3 * smoothstep(0.6, 0.95, facing.y) * smoothstep(0.4, 0.7, n));
         diffuseColor.rgb = c;`,
       open: 'mix(0.45, 1.0, smoothstep(0.0, 0.35, vWorld.y - vFoot.x))',
@@ -661,24 +713,19 @@ export class CanyonView {
     this._finish(this.chips);
   }
 
-  _plants({ colour, shapes }, bushes) {
-    const T = this.terrain, { outdoors, lite } = this;
-    // Unpack the survey: decimetres, each place from the one before.
-    const n = bushes.length / 3, P = (this.trees = new Float32Array(n * 4));
-    for (let k = 0, x = 0, z = 0; k < n; k++) {
-      x += bushes[k * 3];
-      z += bushes[k * 3 + 1];
-      P.set([x / 10, T.near.at(x / 10, z / 10), z / 10, bushes[k * 3 + 2] / 10], k * 4);
-    }
+  _plants({ colour, shapes }) {
+    const { outdoors, lite } = this;
+    this.trees = this.woods.list;
     const material = outdoors.light(new THREE.MeshLambertMaterial({ map: colour, alphaTest: 0.35, side: THREE.DoubleSide, alphaToCoverage: true }), {
-      vertexPars: 'attribute vec2 inside; attribute vec3 tint; varying vec4 vTint; varying float vTall; uniform float uTime;',
+      vertexPars: `attribute vec2 inside; attribute vec3 tint; varying vec4 vTint; varying float vTall; uniform float uTime; uniform mat4 uJeep; ${LEANING} ${ASIDE}`,
       vertex: `
         vTint = vec4(tint, inside.x);
         { vec3 at = instanceMatrix[3].xyz;
           float tall = transformed.y * length(instanceMatrix[1].xyz), gust = 0.6 + 0.5 * sin(uTime * 0.7 + at.x * 0.11 + at.z * 0.07);
           vTall = inside.y * length(instanceMatrix[1].xyz);
           transformed.x += 0.012 * tall * gust * sin(uTime * 2.1 + at.x * 0.9 + transformed.z * 3.0);
-          transformed.z += 0.009 * tall * gust * sin(uTime * 2.9 + at.z * 1.1 + transformed.x * 3.0); }`,
+          transformed.z += 0.009 * tall * gust * sin(uTime * 2.9 + at.z * 1.1 + transformed.x * 3.0); }
+        ${instanceLeans()}`,
       uniforms: { uClear: this.uClear },
       pars: 'varying vec4 vTint; varying float vTall; uniform float uClear;',
       colour: `
@@ -696,6 +743,10 @@ export class CanyonView {
     });
     const cut = new THREE.MeshDepthMaterial({ map: colour, alphaTest: 0.35, side: THREE.DoubleSide });
     cut.colorWrite = false;
+    cut.onBeforeCompile = (s) => {
+      Object.assign(s.uniforms, outdoors.uniforms);
+      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nuniform mat4 uJeep; ${LEANING} ${ASIDE}`).replace('#include <project_vertex>', `${instanceLeans({ lit: false })}\n#include <project_vertex>`);
+    };
     // How open each corner of a plant is, less near the ground and deep inside, and how tall the whole shape.
     for (const g of Object.values(shapes)) {
       const p = g.attributes.position, b = g.boundingBox, mid = b.getCenter(new THREE.Vector3()), half = b.getSize(new THREE.Vector3()).multiplyScalar(0.5), solid = g.index.count > 60;
@@ -706,33 +757,76 @@ export class CanyonView {
         return (0.25 + 0.75 * Math.min(1, Math.max(0, y / (b.max.y * 0.7)))) * (0.3 + 0.7 * deep);
       }), 2));
     }
-    const set = (names, most, cast) => names.map((name) => ({ ...this._many(shapes[name], most, material, { tint: 3 }, { cut, cast }), box: shapes[name].boundingBox }));
+    const set = (names, most, cast) => names.map((name) => ({ ...this._many(shapes[name], most, material, { tint: 3, lean: 4 }, { cut, cast }), box: shapes[name].boundingBox }));
     this.close = set(lite ? ['bushC', 'shrubA', 'shrubB'] : ['bushA', 'bushB', 'bushA', 'shrubB', 'bushC'], lite ? 160 : 460, true);
     this.away = set(['shrubC', 'heathA', 'heathB', 'heathC'], lite ? 1600 : 3400, false);
     this.scrub = set(['tussockA', 'heathA', 'tussockB', 'heathB', 'tussockC', 'heathC', 'tuft', 'shrubC'], lite ? 130 : 700, !lite);
+    for (const s of [...this.close, ...this.away, ...this.scrub]) for (let i = 0; i < s.most; i++) s.numbers.lean.setW(i, 1);
     this.scrubCells = new Map();
   }
 
   /** Trees from the survey: full ones close by, a few crossed cards from far away. */
   _layTrees({ x, z }) {
     if (!this.trees) return;
-    const P = this.trees, full = this.lite ? 55 : 150, most = this.lite ? 500 : 1500, M = new THREE.Matrix4();
+    const full = this.lite ? 55 : 150, most = this.lite ? 500 : 1500, M = new THREE.Matrix4();
     this._start(this.close);
     this._start(this.away);
-    for (let k = 0; k < P.length; k += 4) {
-      const d = Math.hypot(P[k] - x, P[k + 2] - z);
-      if (d > most) continue;
-      const seed = (k * 0.1545085) % 1, list = d < full ? this.close : this.away, h = P[k + 3];
+    this.trees.forEach((p, k) => {
+      p.drawn = null;
+      const d = Math.hypot(p.x - x, p.z - z), h = p.high;
+      if (d > most) return;
+      const seed = (k * 0.618034) % 1, list = d < full ? this.close : this.away;
       // Low ones are shrubs, tall ones along the creek cottonwoods, the rest pinyon and juniper.
       const s = list === this.close && h < 1.5 ? list.at(-1) : list[(seed * list.length) | 0];
-      if (s.n >= s.most) continue;
+      if (s.n >= s.most) return;
       const size = h / s.box.max.y, wide = size * (h > 5 ? 0.62 : 0.86 + 0.3 * ((seed * 7) % 1)), v = 0.8 + 0.5 * ((seed * 13) % 1);
-      M.makeRotationY(seed * 40).scale(new THREE.Vector3(wide, size * 1.02, wide)).setPosition(P[k], P[k + 1] - 0.03 * h, P[k + 2]);
+      M.makeRotationY(seed * 40).scale(new THREE.Vector3(wide, size * 1.02, wide)).setPosition(p.x, p.y - 0.03 * h, p.z);
       s.mesh.setMatrixAt(s.n, M);
+      if (list === this.close) {
+        p.drawn = { lean: s.numbers.lean, i: s.n };
+        this._lean(p);
+      }
       s.numbers.tint.setXYZ(s.n++, ...(h > 6 ? [1.5 * v, 1.2 * v, 0.5 * v] : h < 1.5 ? [1.35 * v, 1.15 * v, 1.05 * v] : [0.82 * v, 0.72 * v, 0.62 * v]));
-    }
+    });
     this._finish(this.close);
     this._finish(this.away);
+  }
+
+  _lean({ drawn, motion: m, thick, high }) {
+    if (!m) drawn.lean.setXYZW(drawn.i, 0, 0, 0, 1);
+    else if (thick) drawn.lean.setXYZW(drawn.i, m.lean[0], m.lean[1], m.stub, m.bow);
+    else drawn.lean.setXYZW(drawn.i, m.lean[0], m.lean[1], -Math.min(1, Math.max(0, m.flat)), 0.6 * high);
+    drawn.lean.needsUpdate = true;
+  }
+
+  /** Lean every plant that has moved, and now and then its shadow too. */
+  movePlants() {
+    const { moved } = this.woods, waited = performance.now() - (this.redrawn ?? 0);
+    if (moved.size) this.shaded = false;
+    for (const p of moved) if (p.drawn) this._lean(p);
+    if (!this.shaded && (this.lite ? !moved.size || waited > 3000 : waited > 330)) {
+      this.outdoors.again();
+      this.shaded = true;
+      this.redrawn = performance.now();
+    }
+    moved.clear();
+  }
+
+  /** Trees round a place as rounded lumps, for the camera: middle, half their width and height. */
+  plantsNear(x, z, reach) {
+    return (this.trees ?? []).filter((p) => p.high > 0.6 && Math.abs(p.x - x) < reach && Math.abs(p.z - z) < reach && !p.motion?.broken)
+      .map((p) => ({ x: p.x, y: p.y + p.high * 0.5, z: p.z, r: p.wide, h: p.high * 0.5 }));
+  }
+
+  /** The top of the brush and grass within `r` of a spot, or -Infinity. Only knows what has been laid out by now. */
+  grassAt(x, z, r) {
+    let top = -Infinity;
+    for (let j = Math.floor((z - 1) / 8); j <= Math.floor((z + 1) / 8); j++) {
+      for (let i = Math.floor((x - 1) / 8); i <= Math.floor((x + 1) / 8); i++) {
+        for (const c of this.scrubCells?.get((j + 512) * 1024 + i + 512) ?? []) if (Math.hypot(c.x - x, c.z - z) < c.big * 0.6 + r) top = Math.max(top, c.y + c.big);
+      }
+    }
+    return top;
   }
 
   /** Blackbrush and dry grass, thicker where the satellite sees green. Made up, plant by plant. */
@@ -815,5 +909,6 @@ export class CanyonView {
   update(dt, height, fov) {
     this.outdoors.uniforms.uTime.value += dt;
     this.dust.update(dt, height, fov);
+    this.movePlants();
   }
 }

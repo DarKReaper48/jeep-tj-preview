@@ -1,6 +1,13 @@
 {
   "models": [
     {
+      "version": 37,
+      "file": "jeep-v37.glb",
+      "bytes": 11182060,
+      "exported": "2026-12-25T17:21:58",
+      "note": "Overlapping and loose parts fixed, metallic paint, dark hardtop glass, deeper headlights"
+    },
+    {
       "version": 36,
       "file": "jeep-v36.glb",
       "bytes": 11077148,

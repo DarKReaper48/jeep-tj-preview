@@ -8,6 +8,7 @@
 //
 // X runs east and Z runs south, in metres from the middle of the map.
 import * as THREE from 'three';
+import { DIRT, ROCK, SAND } from './surfaces.js';
 import { noise2, rng, rockGeometry } from './terrain.js';
 
 export const HALF = 3072; // half the width of the map
@@ -16,6 +17,7 @@ const BLOCK = 8, SIDE = BLOCK / STEP + 1; // that ground is worked out in square
 const SHARP = 65; // points along a square at a big obstacle, twice as close together
 const CELL = 16; // and so are the loose rocks
 const FINE = 4; // and looked up in squares of this size
+const STEEP = 0.28; // ground that slopes more than this is bare rock, 16 degrees. The picture turns to rock there too
 
 const BASE = 'scene/pritchett/';
 const smooth = (a, b, v) => {
@@ -185,6 +187,7 @@ export class Canyon {
     this.steep = true; // the camera has walls to stay clear of
     this.loop = new Line(map.line);
     this.blocks = new Map();
+    this.kinds = new Map();
     this.cells = new Map();
     this.beside = new Map();
     // Broken rock lies thick on the slopes round the big obstacles: the squares of loose rocks this applies to.
@@ -214,6 +217,41 @@ export class Canyon {
     return this.mid.at(x, z);
   }
 
+  /** Quick height for the camera: without the small rock beds and the loose rocks, see boulders(). */
+  rough(x, z) {
+    return this.isSharp(x, z) ? this.sharp.at(x, z) : this.near.at(x, z);
+  }
+
+  /** The loose rocks big enough to be in the way of a camera, as rounded lumps: middle, half their width and height. */
+  boulders(x, z, reach) {
+    const out = [], n = Math.ceil(reach / CELL), i0 = Math.floor(x / CELL), j0 = Math.floor(z / CELL);
+    for (let j = j0 - n; j <= j0 + n; j++) {
+      for (let i = i0 - n; i <= i0 + n; i++) {
+        for (const { at, size } of this.rocks(i, j)) if (size > 0.45 && Math.hypot(at[0] - x, at[2] - z) < reach) out.push({ x: at[0], y: at[1] + 0.12 * size, z: at[2], r: size * 0.5, h: size * 0.4 });
+      }
+    }
+    return out;
+  }
+
+  /** The rocks within `reach` that are heavy enough to matter to a winch, with their weight in kg. */
+  solids(x, z, reach) {
+    const out = [], i0 = Math.floor((x - reach) / CELL), i1 = Math.floor((x + reach) / CELL), j0 = Math.floor((z - reach) / CELL), j1 = Math.floor((z + reach) / CELL);
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        for (const rock of this.rocks(i, j)) {
+          const { name, at, size, matrix } = rock;
+          if (size < 1.6 || name === 'pile' || Math.hypot(at[0] - x, at[2] - z) > reach) continue;
+          if (!rock.solid) {
+            const box = this._shape(name).boundingBox.clone().applyMatrix4(matrix), s = box.getSize(new THREE.Vector3());
+            rock.solid = { x: at[0], z: at[2], y: at[1], top: box.max.y, wide: (s.x + s.z) / 2, mass: 0.5 * s.x * s.y * s.z * 2300 }; // sandstone, about half of the box round it
+          }
+          out.push(rock.solid);
+        }
+      }
+    }
+    return out;
+  }
+
   /** Off the map, or fallen through it. */
   lost(p) {
     return Math.max(Math.abs(p[0]), Math.abs(p[2])) > HALF - 60 || p[1] < this.near.at(p[0], p[2]) - 4;
@@ -223,6 +261,50 @@ export class Canyon {
   loose(x, z) {
     const slope = Math.hypot(this.near.at(x + 0.7, z) - this.near.at(x - 0.7, z), this.near.at(x, z + 0.7) - this.near.at(x, z - 0.7)) / 1.4;
     return 1 - smooth(0.14, 0.32, slope + 0.05 * noise2(x * 0.7, z * 0.7));
+  }
+
+  /**
+   * How deep the sand is, 0 to 1: loose above a half. `map.sand` has a digit for every 4 m of the trail, from how
+   * brightly the level ground there sent the laser back: dry sand is the brightest thing on the canyon floor.
+   */
+  sand(x, z, line = this.loop.near(x, z)) {
+    const { sand } = this.map;
+    if (!line || Math.abs(line[0]) > 9) return 0;
+    const at = Math.min(sand.length - 1.001, Math.max(0, (line[1] * this.loop.step) / 4 - 0.5)), i = at | 0;
+    const deep = (Number(sand[i]) + (Number(sand[i + 1]) - Number(sand[i])) * (at - i)) / 9;
+    // Its edge wanders, a few metres off the trail.
+    const wander = 0.5 * noise2(x * 0.23 + 5, z * 0.23) + 0.2 * noise2(x * 0.9, z * 0.9 + 3);
+    return Math.min(1, Math.max(0, deep + 0.35 * wander)) * smooth(7.6, 4, Math.abs(line[0]) + 1.6 * wander);
+  }
+
+  /** What the tires stand on here: one of the numbers in surfaces.js. */
+  surfaceAt(x, z) {
+    if (Math.abs(x) >= HALF - BLOCK || Math.abs(z) >= HALF - BLOCK || this.heightAt(x, z) > this.ground(x, z) + 0.01) return ROCK;
+    const i = Math.floor(x / BLOCK), j = Math.floor(z / BLOCK), kinds = this._kinds(i, j), side = kinds.length === SIDE * SIDE ? SIDE : SHARP, per = (side - 1) / BLOCK;
+    return kinds[Math.round((z - j * BLOCK) * per) * side + Math.round((x - i * BLOCK) * per)];
+  }
+
+  /** The surface at every point of a square of ground. */
+  _kinds(i, j) {
+    const key = this._cell(i, j);
+    let kinds = this.kinds.get(key);
+    if (kinds) return kinds;
+    const b = this.block(i, j), side = b.length === SIDE * SIDE ? SIDE : SHARP, step = BLOCK / (side - 1), reach = Math.round(0.25 / step);
+    // Sand every metre, evened out between.
+    const deep = Array.from({ length: (BLOCK + 1) ** 2 }, (_, k) => this.sand(i * BLOCK + (k % (BLOCK + 1)), j * BLOCK + ((k / (BLOCK + 1)) | 0)));
+    kinds = new Uint8Array(side * side);
+    for (let n = 0; n < side; n++) {
+      for (let m = 0; m < side; m++) {
+        const w = Math.max(0, m - reach), e = Math.min(side - 1, m + reach), s = Math.max(0, n - reach), t = Math.min(side - 1, n + reach);
+        const slope = Math.hypot((b[n * side + e] - b[n * side + w]) / (e - w), (b[t * side + m] - b[s * side + m]) / (t - s)) / step;
+        const u = Math.min(BLOCK - 1, (m * step) | 0), v = Math.min(BLOCK - 1, (n * step) | 0), p = m * step - u, q = n * step - v, k = v * (BLOCK + 1) + u;
+        const sand = (deep[k] * (1 - p) + deep[k + 1] * p) * (1 - q) + (deep[k + BLOCK + 1] * (1 - p) + deep[k + BLOCK + 2] * p) * q;
+        kinds[n * side + m] = slope > STEEP ? ROCK : sand > 0.5 ? SAND : DIRT;
+      }
+    }
+    if (this.kinds.size > 300) this.kinds.delete(this.kinds.keys().next().value);
+    this.kinds.set(key, kinds);
+    return kinds;
   }
 
   /** The ground without its loose rocks. */

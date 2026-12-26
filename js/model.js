@@ -3,7 +3,7 @@
 // and every position comes from the file.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { PARTS } from './config.js';
+import { OUTLINE, PARTS } from './config.js';
 
 const CM = 0.01;
 /** Fusion point (cm, Z up) to model frame (m, Y up). */
@@ -227,6 +227,14 @@ export function readRig(model) {
     const [x, , z] = centreOf(b.box);
     const coil = { id: `coil.${b.name}`, upper: [x, b.box.max.y, z], lower: [x, b.box.min.y, z] };
     own([b], coil.id);
+    // The foam inside it hangs from the frame, a little above the seat of the coil.
+    const same = (list) => list.find((f) => f.name.endsWith(b.name.slice(-1)) && f.name.startsWith(b.name.split(' ')[0]));
+    const foam = same(byName(PARTS.foam)), cup = same(byName(PARTS.foamCup));
+    if (foam) {
+      coil.foam = { id: `foam.${b.name}`, gap: foam.box.min.y - b.box.min.y, length: (cup ? cup.box.min.y : foam.box.max.y) - foam.box.min.y, width: foam.box.max.x - foam.box.min.x };
+      coil.foam.top = foam.box.min.y + coil.foam.length;
+      own([foam], coil.foam.id);
+    }
     ends[end].coils.push(coil);
     coils.push({ ...coil, end });
   }
@@ -301,7 +309,16 @@ export function readRig(model) {
     return pts;
   };
 
-  const spec = { hull };
+  // The line of the winch runs out between the rollers of its fairlead.
+  const rollers = byName(PARTS.fairlead)[0], fairlead = rollers && [rollers.box.min.x, centreOf(rollers.box)[1], centreOf(rollers.box)[2]];
+  const drum = byName(PARTS.winchDrum)[0]; // and off the top of the drum
+  note('winch', Boolean(rollers));
+
+  // No opening is drawn in the air box, so its bottom counts as the place where water gets in.
+  const [box] = byName(PARTS.airBox), intake = box && [centreOf(box.box)[0], box.box.min.y, centreOf(box.box)[2]];
+  note('air box', Boolean(box));
+
+  const spec = { intake, fairlead, drum: drum && [centreOf(drum.box)[0], drum.box.max.y - 0.015, centreOf(drum.box)[2]], hull, shell: shellOf(bodies, carrier, top), top: top.length ? centreOf(unionOf(top)) : null };
   for (const end of ['front', 'rear']) {
     const L = wheels[end + 'L'], R = wheels[end + 'R'];
     const centre = [(L.centre[0] + R.centre[0]) / 2, (L.centre[1] + R.centre[1]) / 2, (L.centre[2] + R.centre[2]) / 2];
@@ -331,6 +348,21 @@ function splitNeedles(bodies) {
     return { body, pivot, normal };
   }).sort((a, b) => b.pivot.z - a.pivot.z);
   return { tach: pair[0], speedo: pair[1] };
+}
+
+/** The Jeep's outline as a few boxes, for the plants it pushes against. */
+function shellOf(bodies, carrier, top) {
+  const shell = [];
+  const add = (name, list, { min = [-9, -9, -9], max = [9, 9, 9] } = {}) => {
+    if (!list.length) return;
+    const b = unionOf(list);
+    shell.push({ name, min: b.min.toArray().map((v, k) => Math.max(v, min[k])), max: b.max.toArray().map((v, k) => Math.min(v, max[k])) });
+  };
+  for (const [name, pattern, trim] of OUTLINE) add(name, bodies.filter((b) => pattern.test(b.component)), trim);
+  add('top', top, { min: [-9, 1.2, -9] });
+  add('spare', carrier.filter((b) => !/bracket|plate/i.test(b.name)), { min: [-9, -9, -0.47], max: [9, 9, 0.47] });
+  for (const b of bodies) if (PARTS.mirror.test(b.name)) add('mirror', [b]);
+  return shell;
 }
 
 /** A few dozen extreme points of the fixed bodywork: lowest per floor cell, plus the outline. */
