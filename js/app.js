@@ -5,19 +5,27 @@ import { Tuner } from './audio/tuner.js';
 import { Sound } from './audio/sound.js';
 import { Ignition } from './ignition.js';
 import { CameraRig, VIEWS } from './camera.js';
+import { Cling } from './cling.js';
 import { VEHICLE } from './config.js';
 import { Controls, gestures } from './controls.js';
 import { HOURS, clock, isDim, isNight } from './daylight.js';
 import { TrailDriver } from './driver.js';
 import { Gauges } from './gauges.js';
 import { Jeep } from './jeep.js';
+import { ForcesView } from './forces.js';
 import { fetchModel, listModels, unpack } from './library.js';
 import { JeepShade } from './light.js';
 import { TrailMap } from './map.js';
 import { jeepShapes } from './props.js';
 import { VehicleSim } from './sim.js';
 import { Stand } from './stand.js';
+import { MUD, PACKED, SNOW } from './surfaces.js';
+import { PICTURES, Pace } from './pace.js';
+import { RANGE, STANDARD } from './suspension.js';
 import { TRAILS } from './trails.js';
+import { M8000, Winch } from './winch.js';
+import { WinchPoints } from './points.js';
+import { WinchView } from './winchview.js';
 
 const $ = (id) => document.getElementById(id);
 const root = document.documentElement;
@@ -28,12 +36,13 @@ const darkScheme = matchMedia('(prefers-color-scheme: dark)');
 const hot = window.claude?.hot;
 
 /** Buttons that stay on or off. Those marked `keep` are remembered across model swaps. */
-const TOGGLES = ['hood', 'doors', 'gate', 'top', 'xray', 'lights', 'night', 'low', 'lockers'];
+const TOGGLES = ['hood', 'doors', 'gate', 'top', 'xray', 'lights', 'night', 'low', 'lockers', 'forces'];
 
 /** Camera angle for the opening shot, from ahead of the driver's side. */
 const HERO = -2.62;
 const DAY_RATE = 0.28; // hours a second while the day plays
 const TURN_RATE = 0.9; // how fast A and D turn the wheels in photo mode, in full turns to one side a second
+const stuck = new THREE.Vector4();
 const MENUS = { nav: 'navigate', setup: 'settings' }; // each menu, and the button that opens it
 
 class App {
@@ -41,6 +50,7 @@ class App {
     this.saved = saved;
     this.sound = new Sound();
     this.motor = new Ignition();
+    this.cling = new Cling(); // the mud and the snow on the Jeep
     this.models = [];
     this.mode = 'drive'; // or 'photo', with time standing still, or 'inspect', with the Jeep lifted as well
     this.on = Object.fromEntries(TOGGLES.map((t) => [t, saved.on?.[t] ?? t === 'low']));
@@ -55,6 +65,8 @@ class App {
     this.day = saved.day ?? TRAILS[this.trail].hour; // where the Night button goes back to
     this.hour = this.hourGoal = saved.hour ?? (saved.on?.night ? HOURS.night : this.day);
     this.psi = this.psiGoal = saved.psi ?? VEHICLE.tire.pressure;
+    this.setup = { ...STANDARD, ...saved.setup };
+    this.lift = this.setup.lift; // on its way to where the slider is
   }
 
   async open() {
@@ -112,7 +124,7 @@ class App {
 
   snapshot() {
     const h = Math.atan2(-this.sim.R[6], this.sim.R[0]);
-    return { on: this.on, hour: this.hourGoal, day: this.day, psi: this.psiGoal, mode: this.mode, view: this.mode === 'drive' ? this.rig.view : this.cut.view, version: this.entry?.version, trail: this.trail, at: [this.sim.pos[0], this.sim.pos[2], h] };
+    return { on: this.on, hour: this.hourGoal, day: this.day, psi: this.psiGoal, setup: this.setup, mode: this.mode, view: this.choice?.view ?? (this.mode === 'drive' ? this.rig.view : this.cut.view), version: this.entry?.version, trail: this.trail, at: [this.sim.pos[0], this.sim.pos[2], h] };
   }
 
   // ---------------------------------------------------------------- world
@@ -129,8 +141,11 @@ class App {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap; // its filter is replaced in light.js
     renderer.shadowMap.autoUpdate = false;
-    this.scale = Math.min(devicePixelRatio, phone ? 1.6 : 2);
+    this.pace = new Pace(devicePixelRatio, { phone });
+    this.scale = this.pace.scale;
     this.scene = new THREE.Scene();
+    this.forces = new ForcesView($('forces'));
+    this.scene.add(this.forces.object);
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       this.lost = true;
@@ -157,10 +172,36 @@ class App {
     if (!world.outdoors.wide) world.outdoors.bakeSky();
     scene.add(world.daylight.object, world.outdoors.object, world.scenery.object);
     this.driver = new TrailDriver(world.terrain);
-    this.rig = new CameraRig(1, world.terrain);
-    world.props.onImpact = (prop, at, speed) => this.sound.collision(prop, at, speed, this.rig.camera);
+    this.rig = new CameraRig(1, world.terrain, { plants: (...at) => world.scenery.plantsNear(...at), grass: (...at) => world.scenery.grassAt(...at), light: world.daylight, route: new TrailDriver(world.terrain) });
+    this._woods(world.woods);
+    world.props.onImpact = (prop, at, speed) => this.sound.collision(prop, at, speed, this.rig.ear);
     this.rig.still = calm.matches;
-    this._resize();
+    this._draw();
+  }
+
+  /** What it sounds and looks like when the Jeep hits a trunk, breaks one, or one comes down. */
+  _woods(woods) {
+    const say = (what, p, at, speed) => this.sound.wood(what, p, at, speed, this.rig.ear), r = () => Math.random() - 0.5;
+    const shed = (p, from, to, n) => {
+      if (calm.matches || !this.scenery.splash) return;
+      for (let i = 0; i < n; i++) {
+        const y = from + (to - from) * Math.random();
+        this.scenery.splash('needles', p.x + r() * p.wide, p.y + y, p.z + r() * p.wide, 1.2 * r(), 0.8 * Math.random(), 1.2 * r(), 0.012 + 0.022 * Math.random());
+      }
+    };
+    woods.onHit = (p, at, speed) => {
+      say('hit', p, at, Math.abs(speed));
+      shed(p, 0.5, Math.min(p.high, 3), 10 * Math.min(1.5, Math.abs(speed)) * Math.min(1, p.high / 3));
+    };
+    woods.onBreak = (p, at) => {
+      say('break', p, at, 1);
+      shed(p, 0.1, Math.min(p.high, 3), 6 + 200 * p.thick);
+      for (let i = 0; i < 100 * p.thick; i++) this.scenery.kick(p.x + r() * 0.4, p.y + 0.1, p.z + r() * 0.4, r(), 0.5 + 0.5 * Math.random(), r(), 0.25 + 0.3 * Math.random());
+    };
+    woods.onFall = (p, at, speed) => {
+      say('fall', p, at, speed);
+      if (!calm.matches) for (let i = 0; i < Math.min(14, 1.5 * p.high); i++) this.scenery.kick(p.x + (at[0] - p.x) * (0.4 + Math.random()), at[1], p.z + (at[2] - p.z) * (0.4 + Math.random()), 1.6 * r(), 0.4 * Math.random(), 1.6 * r(), 0.4 + 0.4 * Math.random());
+    };
   }
 
   /** Put the trail in the Navigate menu: its map, what Auto drive does there, and its waypoints. */
@@ -210,7 +251,7 @@ class App {
     this._playButton();
     this.day = TRAILS[name].hour;
     this.hour = this.hourGoal = night ? HOURS.night : this.day;
-    const was = { daylight: this.daylight, outdoors: this.outdoors, scenery: this.scenery }, view = this.rig.view;
+    const was = { daylight: this.daylight, outdoors: this.outdoors, scenery: this.scenery }, view = this.choice?.view ?? this.rig.view;
     try {
       await (this.world = this._world());
     } catch (error) {
@@ -366,11 +407,19 @@ class App {
     const jeep = await Jeep.load(buffer, this.outdoors, { lite: phone });
     const old = this.jeep, was = this.sim;
     this.select(null);
+    this.unhook();
     this.jeep = jeep;
     this.sim = new VehicleSim(jeep.spec, VEHICLE, this.terrain);
     this.sim.setPressure(this.psi);
+    this.sim.setSuspension({ ...this.setup, lift: this.lift });
+    this.sim.setTop(!old?.topGone);
     this.stand = new Stand(jeep.spec, VEHICLE, this.terrain);
     this.scene.add(jeep.object);
+    this.winchView?.dispose();
+    this.winchView = new WinchView(this.outdoors);
+    this.scene.add(this.winchView.object);
+    this.winch = jeep.spec.fairlead ? new Winch(jeep.spec.fairlead, this.terrain, this.woods) : null;
+    if (this.winch) this.winch.onEnd = (why, anchor) => this._lineGone(why, anchor);
     const { x, z, heading } = this.terrain.places.start;
     this._settle(...(was ? [was.pos[0], was.pos[2], Math.atan2(-was.R[6], was.R[0])] : [x, z, heading]));
     this.gauges.portraits(this.renderer, jeep, new VehicleSim(jeep.spec, VEHICLE, this.terrain));
@@ -484,6 +533,15 @@ class App {
     $('turn').addEventListener('pointerup', () => setTimeout(() => $('turn').blur()));
     this._menus();
     $('camera').addEventListener('click', () => this.nextView());
+    $('closeForces').addEventListener('click', () => this.set('forces', false));
+    $('winch').addEventListener('click', () => this.rigUp());
+    $('pullIn').addEventListener('click', () => this.reel(1));
+    $('letOut').addEventListener('click', () => this.reel(-1));
+    $('unhook').addEventListener('click', () => this.unhook());
+    $('other').addEventListener('click', () => this.choose());
+    $('takeBest').addEventListener('click', () => this.rigUp(this.choice.best));
+    $('dontHook').addEventListener('click', () => this.chosen());
+    this.points = new WinchPoints($('points'));
     $('photo').addEventListener('click', () => this.setMode('photo'));
     $('back').addEventListener('click', () => this.setMode('drive'));
     $('lift').addEventListener('click', () => this.setMode(this.mode === 'inspect' ? 'photo' : 'inspect'));
@@ -495,7 +553,8 @@ class App {
         KeyN: () => this.mode === 'drive' && !$('loading') && this.menu('nav'), KeyP: () => $('loading') || this.setMode(this.mode === 'drive' ? 'photo' : 'drive'),
         KeyI: () => this.ignite(!this.motor.on), KeyM: () => $('mute').click(),
         KeyC: () => this.mode === 'drive' && this.nextView(), KeyR: () => this.reset(), KeyL: () => this.set('lights', !this.on.lights),
-        KeyX: () => this.set('xray', !this.on.xray), KeyT: () => this.lap(!this.auto), KeyF: () => this.drop(),
+        KeyX: () => this.set('xray', !this.on.xray), KeyT: () => this.lap(!this.auto), KeyF: () => this.drop(), KeyG: () => this.set('forces', !this.on.forces),
+        KeyV: () => this.rigUp(this.choice?.best), KeyE: () => this.reel(1), KeyQ: () => this.reel(-1),
       },
     });
     gestures($('view'), {
@@ -509,8 +568,15 @@ class App {
         this.touch();
         this.rig.zoom(f);
       },
-      tap: (x, y) => this._aside() || this.tap(x, y),
+      tap: (x, y) => this.woke || this._aside() || this.tap(x, y),
     });
+    // Anything at all brings back controls that have faded out. A tap that does so doesn't open a door as well.
+    for (const type of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'focusin']) {
+      addEventListener(type, (e) => {
+        if (type === 'pointerdown') this.woke = this.bare;
+        if (type !== 'pointermove' || e.movementX || e.movementY) this._curtain(0, true);
+      }, { capture: true, passive: true });
+    }
     // Inspect tools.
     $('explode').addEventListener('input', (e) => (this.explodeGoal = e.target.value / 100));
     $('flex').addEventListener('input', (e) => (this.stand.flex = snap(e.target.value / 100)));
@@ -606,6 +672,8 @@ class App {
       this._aside();
     });
     this._tires();
+    this._pictures();
+    this._suspension();
   }
 
   /** Another trail was picked: ask before going there. Null, or the trail the Jeep is on, takes the question back. */
@@ -648,6 +716,7 @@ class App {
   _escape() {
     if (!$('tuner').hidden) this.tuner.toggle(false);
     else if (Object.keys(MENUS).some((id) => !$(id).hidden)) this.menu(null);
+    else if (this.choice) this.chosen();
     else this.setMode(this.mode === 'inspect' ? 'photo' : 'drive');
   }
 
@@ -691,7 +760,9 @@ class App {
     renderer.setPixelRatio(Math.max(sharp, scale));
     this.jeep.setPixelSize(rig.pixelSize(sharp));
     this.scenery.update(0, canvas.height, rig.camera.fov);
+    this.outdoors.ease(false, this.scenery.pictures);
     renderer.render(this.scene, rig.camera);
+    this.outdoors.ease(this.pace.eased, this.scenery.pictures);
     const taken = new Promise((done) => canvas.toBlob(done, 'image/jpeg', 0.93)); // reads the picture right away
     renderer.setPixelRatio(scale); // and the next frame draws it as before
     const blob = await taken;
@@ -713,6 +784,48 @@ class App {
       this.touch();
     });
     input.addEventListener('pointerup', () => setTimeout(() => input.blur()));
+  }
+
+  /** The three sliders for ride height, springs and shocks. */
+  _suspension() {
+    const words = {
+      lift: (cm) => (cm ? `${cm > 0 ? '+' : '−'}${Math.abs(cm)} cm` : 'Standard'),
+      spring: (rate) => `${rate} lb/in`,
+      shock: (click) => `${click} of ${RANGE.shock[1]}`,
+    };
+    const scale = { lift: 100, spring: 1, shock: 1 }, names = Object.keys(words), stock = $('stock');
+    const show = () => {
+      for (const name of names) {
+        const value = Math.round(this.setup[name] * scale[name] * 10) / 10, text = words[name](value);
+        $(name).value = value;
+        $(name).setAttribute('aria-valuetext', text);
+        $(`${name}Now`).textContent = text;
+      }
+      stock.disabled = names.every((name) => this.setup[name] === STANDARD[name]);
+    };
+    const change = (some) => {
+      this.setup = { ...this.setup, ...some };
+      show();
+      this.sim.setSuspension({ ...this.setup, lift: this.lift });
+      this.touch();
+    };
+    for (const name of names) {
+      const input = $(name);
+      [input.min, input.max] = RANGE[name].map((v) => v * scale[name]);
+      input.addEventListener('input', () => change({ [name]: Number(input.value) / scale[name] }));
+      input.addEventListener('pointerup', () => setTimeout(() => input.blur()));
+    }
+    stock.addEventListener('click', () => change(STANDARD));
+    show();
+  }
+
+  /** Raise or lower the Jeep until it is as high as the slider says, and take the hardtop's weight off with the hardtop. */
+  _ride(dt) {
+    this.sim.setTop(!this.jeep.topGone);
+    const d = this.setup.lift - this.lift, step = dt * 0.05;
+    if (!d) return;
+    this.lift = Math.abs(d) <= step ? this.setup.lift : this.lift + Math.sign(d) * step;
+    this.sim.setSuspension({ lift: this.lift });
   }
 
   /** Let air in or out until the tires are where the slider is. */
@@ -777,6 +890,7 @@ class App {
 
   ignite(on) {
     if (on === this.motor.on || !this.sim) return;
+    if (on && this.mode === 'drive' && this.terrain.creek?.room < 0) return this.say('The air intake is still under water. Winch the Jeep out, or press R to start over.', 6);
     if (!on && this.auto) this.lap(false);
     this.touch();
     this.motor.turn(on, this.sound.startLength);
@@ -812,13 +926,28 @@ class App {
     this._insets();
   }
 
-  /** Tell the camera how much of the picture the controls cover, in pixels from each edge. */
+  /** While auto drive drives and the crew films, the controls fade out until someone stirs. */
+  _curtain(dt, stir = false) {
+    const film = this.auto && this.mode === 'drive' && this.rig.view === 'cinematic' && !this.on.forces && $('tuner').hidden && !$('panel').open && Object.keys(MENUS).every((id) => $(id).hidden);
+    this.idle = film && !stir ? (this.idle ?? 0) + dt : 0;
+    const bare = this.idle > 4;
+    if (bare === Boolean(this.bare)) return;
+    this.bare = bare;
+    $('app').classList.toggle('bare', bare);
+    this._insets();
+  }
+
+  /**
+   * Tell the camera how much of the picture the controls cover, in pixels from each edge. The winch's panel comes and goes
+   * while driving, so it doesn't count: the picture would jump.
+   */
   _insets() {
+    if (this.bare) return void (this.rig.inset = { top: 0, bottom: 0, right: 0 });
     const app = $('app'), layout = getComputedStyle(app).getPropertyValue('--layout').trim(), inspecting = this.mode === 'inspect';
     const box = (id) => $(id).getBoundingClientRect();
-    const foot = this.mode === 'drive' ? 'dash' : layout === 'tall' && inspecting ? 'inspect' : 'studio';
+    const foot = this.mode === 'drive' ? (this.choice ? 'choosing' : 'dash') : layout === 'tall' && inspecting ? 'inspect' : 'studio';
     this.rig.inset = {
-      top: layout === 'wide' ? 0 : box('topbar').bottom,
+      top: layout === 'wide' ? 0 : box(layout === 'tall' && this.mode === 'drive' && !$('forces').hidden ? 'forces' : 'topbar').bottom,
       bottom: app.clientHeight - box(foot).top,
       right: inspecting && layout !== 'tall' ? app.clientWidth - box('inspect').left : 0,
     };
@@ -846,6 +975,11 @@ class App {
       jeep.setXray(on);
       if (this.picked) this.select(null);
     }
+    if (name === 'forces') {
+      this.forces.toggle(on);
+      this._insets();
+      if (!quietly) this._aside();
+    }
     if (name === 'low') this.sim.lowRange = on;
     if (name === 'lockers') this.sim.lockers = on;
     if (name === 'night') {
@@ -859,10 +993,12 @@ class App {
   lap(on) {
     if (on && this.mode !== 'drive') this.setMode('drive');
     if (on) this.ignite(true);
+    if (on) this.unhook();
     this.auto = on;
     $('auto').classList.toggle('on', on);
     $('auto').textContent = on ? 'Stop auto drive' : 'Start auto drive';
     $('stopAuto').hidden = !on;
+    this._insets(); // the button can make the row along the top higher
     this.touch();
     this.sim.lockers = on || this.on.lockers;
     this.button('lockers').setAttribute('aria-pressed', this.sim.lockers);
@@ -880,18 +1016,23 @@ class App {
   drop() {
     if (this.mode !== 'drive') return;
     this.lap(false);
+    this.unhook();
     const { sim } = this;
     sim.place(sim.pos[0], sim.pos[2], Math.atan2(-sim.R[6], sim.R[0]), 1);
   }
 
-  /** Back to the start, with the drums and cones stood up again. */
+  /** Back to the start, with the drums, cones and trees stood up again and the tracks smoothed over. */
   reset() {
     this.lap(false);
     this.setMode('drive');
     this.stand.t = 1;
     this.settling = false;
     this.props.reset();
+    this.woods.reset();
     this.scenery.moveLoose(true);
+    this.scenery.covers?.reset();
+    this.terrain.creek?.reset();
+    this.cling.clean();
     this.goTo('start');
   }
 
@@ -899,6 +1040,7 @@ class App {
     const p = this.terrain.places[name];
     if (!p) return;
     this.lap(false);
+    this.unhook();
     this.sim.place(p.x, p.z, p.heading, 0.05);
     this.rig.look.yaw = name === 'start' && this.rig.view === 'chase' ? HERO : 0;
     this.rig.look.pitch = 0;
@@ -913,9 +1055,13 @@ class App {
   }
 
   nextView() {
-    const order = ['chase', 'front', 'axle', 'driver'];
+    this.chosen();
+    const order = ['chase', 'front', 'axle', 'driver', 'cinematic'], view = order[(order.indexOf(this.rig.view) + 1) % order.length];
     this.touch();
-    this.view(order[(order.indexOf(this.rig.view) + 1) % order.length]);
+    this.view(view);
+    if (view !== 'cinematic' || this.toldFilm) return;
+    this.toldFilm = true;
+    this.say('The camera picks its own shots now. Drag to move it yourself for a moment.', 5);
   }
 
   /**
@@ -925,6 +1071,7 @@ class App {
   setMode(mode) {
     const was = this.mode;
     if (mode === was) return;
+    this.chosen();
     this.mode = mode;
     $('app').dataset.mode = mode;
     $('lift').setAttribute('aria-pressed', mode === 'inspect');
@@ -938,9 +1085,11 @@ class App {
       this.turn = Math.min(1, Math.max(-1, this.sim.steer / VEHICLE.maxSteer));
       this._turned();
       if (rig.view === 'driver') rig.set('orbit');
+      else if (rig.view === 'cinematic') rig.keep();
       else rig.set('orbit', { yaw: from.yaw + yaw - to.yaw, pitch: from.pitch + pitch - to.pitch, zoom: Math.min(2.6, (zoom * from.distance * half(from.fov)) / (to.distance * half(to.fov))) });
     }
     if (mode === 'inspect') {
+      this.unhook();
       this.stand.flex = 0;
       this.stand.turn = this.turn;
       for (const id of ['explode', 'flex']) $(id).value = 0;
@@ -961,8 +1110,13 @@ class App {
 
   tap(x, y) {
     this.touch();
-    const hit = this.jeep.pick(this.rig.ray(x, y));
+    const ray = this.rig.ray(x, y), hit = this.choice ? null : this.jeep.pick(ray);
     if (this.mode === 'inspect') return this.select(hit?.body ?? null);
+    if (!hit && (this.choice || this.winch?.anchor)) {
+      const other = this.winch.pick(this.sim, ray.ray);
+      if (other) this.rigUp(other);
+      return;
+    }
     const owner = hit?.body.piece.owner, { target } = this.jeep;
     if (owner === 'hood') this.set('hood', !this.on.hood);
     else if (owner === 'doorL' || owner === 'doorR') {
@@ -970,6 +1124,116 @@ class App {
       this.on.doors = Boolean(target.doorL || target.doorR);
       this.button('doors').setAttribute('aria-pressed', this.on.doors);
     } else if (['carrier', 'tailgate', 'liftgate'].includes(owner)) this.set('gate', !this.on.gate);
+  }
+
+  // ---------------------------------------------------------------- winch
+
+  /** Hook the winch to `anchor`, or show what there is to choose from. Pressing it again lets go. */
+  rigUp(anchor) {
+    const { winch, sim } = this;
+    if (!winch || this.mode !== 'drive' || this.settling) return;
+    if (!anchor) return this.choice ? this.chosen() : winch.anchor ? this.unhook() : this.choose();
+    this.chosen();
+    if (this.auto) this.lap(false);
+    winch.hook(sim, anchor);
+    this.touch();
+    this.hint();
+    this.sound.line('hook');
+    this._winchPanel();
+    this.say(`Hooked to ${named(anchor)}.`, 3);
+  }
+
+  /** Step back and show every winch point the line can reach. The Jeep stands still meanwhile. */
+  choose() {
+    const { winch, sim, rig } = this;
+    if (!winch || this.choice || this.mode !== 'drive' || this.settling) return;
+    const points = winch.points(sim);
+    if (!points.length) return this.say(`Nothing here for the winch. It takes a tree or a big rock ahead or beside the Jeep, within ${Math.floor(winch.most)} m.`, 5);
+    if (this.auto) this.lap(false);
+    this.touch();
+    this.hint();
+    this.menu(null);
+    winch.start(0);
+    this.choice = { best: winch.best(sim, points) ?? points[0], view: rig.view, look: { ...rig.look } };
+    this.points.show(points, this.choice.best, (point) => this.rigUp(point));
+    $('howMany').textContent = points.length === 1 ? '1 in reach' : `${points.length} in reach`;
+    $('weakOnes').hidden = points.every((p) => p.solid);
+    this._winchPanel();
+    this._insets();
+    rig.survey([...points.map((p) => new THREE.Vector3(p.x, p.y, p.z)), ...[-0.6, 3.6].map((x) => new THREE.Vector3(...sim.toWorld([x, 1, 0])))]);
+  }
+
+  /** Back to the view from before. */
+  chosen() {
+    const { choice } = this;
+    if (!choice) return;
+    this.choice = null;
+    this.points.hide();
+    this._winchPanel();
+    this._insets();
+    this.rig.set(choice.view, choice.look);
+  }
+
+  unhook() {
+    this.chosen();
+    if (!this.winch?.anchor) return;
+    this.winch.unhook();
+    this.sound.line('hook');
+    this._winchPanel();
+  }
+
+  /** Pull in (1) or let out (-1). The same again stops it. */
+  reel(way) {
+    const { winch } = this;
+    if (!winch?.anchor || this.mode !== 'drive') return;
+    winch.start(winch.run === way ? 0 : way);
+    this.touch();
+    this._winchPanel();
+  }
+
+  /** The line has come loose by itself. */
+  _lineGone(why, anchor) {
+    this.sound.line(why === 'snap' ? 'snap' : 'hook');
+    this.say(why === 'snap' ? 'The winch line snapped. Go easy on it: there is a new one on the drum.' : `The ${named(anchor).slice(2)} gave way. Pick a thicker one.`, 6);
+    this._winchPanel();
+  }
+
+  /** The button that offers the winch, and its remote control once it is hooked up. */
+  _winchPanel() {
+    const { winch } = this, on = Boolean(winch?.anchor);
+    $('winching').hidden = !on || Boolean(this.choice);
+    $('choosing').hidden = !this.choice;
+    $('winch').setAttribute('aria-pressed', on || Boolean(this.choice));
+    if (!on) return;
+    $('winchTo').textContent = named(winch.anchor).replace(/^a /, '').replace(/^./, (c) => c.toUpperCase());
+    $('pullIn').setAttribute('aria-pressed', winch.run > 0);
+    $('letOut').setAttribute('aria-pressed', winch.run < 0);
+    $('winchFar').textContent = `${winch.length.toFixed(1)} m`;
+    const kilos = Math.round(winch.smooth / 98.1) * 10, share = kilos / (M8000.pull / 9.81);
+    $('winchPull').textContent = kilos ? `${kilos.toLocaleString('en-CA')} kg` : 'Slack';
+    $('winchLoad').style.setProperty('--used', `${Math.min(100, 100 * share)}%`);
+    $('winchLoad').dataset.tone = share > 0.95 ? 'gone' : share > 0.7 ? 'busy' : 'good';
+  }
+
+  /** Offer the winch when the Jeep is slow and something ahead would hold it, and say why it has stopped. */
+  _winching() {
+    const { winch, sim } = this;
+    if (!winch) return;
+    if (winch.anchor) {
+      const { why } = winch;
+      if (why && why !== this.winchWhy) this.say({ close: 'All the way in. Unhook to drive on.', side: 'The line points backward now. Unhook it and hook up again.', end: 'That is all the line there is.' }[why], 5);
+      this.winchWhy = why;
+      if (winch.stalled && !this.strained) this.say('The winch can\'t pull any harder. Help it with some gas, or hook up to something else.', 6);
+      this.strained = winch.stalled;
+      if (this.tick % 6 === 0) this._winchPanel();
+      return;
+    }
+    if (this.tick % 20) return;
+    const near = Boolean(this.choice) || (!this.auto && Math.abs(sim.speed) < ($('winch').hidden ? 1.2 : 3) && Boolean(winch.best(sim)));
+    if (near === $('winch').hidden) {
+      $('winch').hidden = !near;
+      this._insets();
+    }
   }
 
   // ---------------------------------------------------------------- inspect
@@ -1039,14 +1303,21 @@ class App {
     const eye = jeep.eye.clone();
     eye.x += 0.1;
     eye.y += 0.05;
+    rig.ride = { speed: driving ? sim.speed : 0, steer: sim.steer, auto: this.auto };
     rig.update(dt, matrix, eye, driving && Math.abs(sim.speed) > 0.7);
-    this.sound.update(dt, jeep, rig, pose, driving, this.on.lights, this.motor);
+    this.sound.update(dt, jeep, rig, pose, driving, this.on.lights, this.motor, driving ? this.woods.rustle : 0, driving ? this.winch : null, this.terrain.creek);
     this.tuner.update(now, this.motor);
     jeep.setPixelSize(rig.pixelSize(this.scale));
     const focus = new THREE.Vector3(1.25, 0.8, 0).applyMatrix4(matrix);
     outdoors.update(matrix, focus);
     this._surround(this.jumped);
+    scenery.see?.(rig.camera.position, focus);
+    // Trees in front of the Jeep turn clear, but not while looking for one from above.
+    if (this.choice || (rig.sweep && rig.blend)) for (const s of [scenery, scenery.trees]) if (s?.uClear) s.uClear.value = 0;
     this.jumped = false;
+    // The next shot is known a moment before the cut to it: get the ground there ready.
+    const { crew } = rig;
+    if (rig.view === 'cinematic') crew.ready = !crew.upcoming || !scenery.prepare || scenery.prepare(crew.upcoming);
     // Eyes get used to the dim cab.
     this.adapt = (this.adapt ?? 1) + ((rig.view === 'driver' ? 1.55 : 1) - (this.adapt ?? 1)) * (1 - Math.exp(-dt * 3));
     this.renderer.toneMappingExposure = this.daylight.exposure * this.adapt;
@@ -1054,16 +1325,23 @@ class App {
     this.dirt = Math.min(1, (this.dirt ?? 0.4) + (driving ? Math.abs(sim.speed) * dt * 0.0025 : 0));
     const dust = outdoors.uniforms.uDust;
     dust.value += ((lifted ? 0 : this.dirt) - dust.value) * (1 - Math.exp(-dt * 4));
+    const { tires, body } = this.cling, clean = lifted ? 0 : 1;
+    outdoors.uniforms.uStuck.value.lerp(stuck.set(tires.mud, body.mud, tires.snow, body.snow).multiplyScalar(clean), 1 - Math.exp(-dt * 6));
+    outdoors.uniforms.uSoaked.value.set(clean * this.cling.wet.tires, clean * this.cling.wet.body);
     this.shade.update(!this.shade.ready);
     scenery.update(calm.matches || this.mode === 'photo' ? 0 : dt, this.renderer.domElement.height, rig.camera.fov);
     this._lamps(!lifted);
+    this.winchView.update(this.winch, jeep, rig.camera.position, (2 * Math.tan((rig.camera.fov * Math.PI) / 360)) / (rig.height * this.scale));
     jeep.glare(rig.camera, dt);
+    if (this.choice) this.points.update(rig.camera, rig.width, rig.height);
+    this._curtain(dt);
     this.gauges.update(dt, pose);
+    this.forces.update(this.mode === 'photo' ? 0 : dt, lifted ? null : sim);
     if (lifted) this._angles(pose);
     if (this.tick % 6 === 0 && !$('nav').hidden) this.map.draw(sim);
-    // Phones skip every other redraw of the shadows, but never while the Jeep moves: it would run ahead of its own
+    // Phones and slow computers skip every other redraw of the shadows, but never while the Jeep moves: it would run ahead of its own
     // shadow, and its sunny side would flicker.
-    this.renderer.shadowMap.needsUpdate = !phone || jeep.moved() || this.tick % 2 === 0;
+    this.renderer.shadowMap.needsUpdate = !(phone || this.pace.eased) || jeep.moved() || this.tick % 2 === 0;
     this.renderer.render(this.scene, rig.camera);
     this._pace(real, began);
   }
@@ -1105,11 +1383,13 @@ class App {
     const { sim, controls } = this;
     if (controls.active) {
       if (this.auto) this.lap(false);
+      this.chosen();
       this.touch();
       this.hint();
     }
     controls.poked = false;
     this._air(dt);
+    this._ride(dt);
     if (this.auto) this.driver.drive(sim, dt);
     else controls.apply(sim, dt);
     // Start on a fresh pedal press. Turning the key off while holding the
@@ -1119,15 +1399,37 @@ class App {
     this.gas = gas;
     sim.powered = this.motor.running;
     if (!sim.powered && Math.abs(sim.speed) < 0.35) sim.controls.hold = true;
+    // The winch and the brakes don't work against each other.
+    if (this.winch?.working && !controls.down.has('hold')) sim.controls.hold = false;
     this.owed = Math.min(40, (this.owed ?? 0) + dt * 480);
+    const { creek } = this.terrain;
     while (this.owed >= 1) {
+      this.woods.step(1 / 480, sim);
+      this.winch?.step(1 / 480, sim);
+      creek?.step(1 / 480, sim);
       sim.step(1 / 480);
       this.owed--;
       if (++this.steps % 4 === 0) this.props.step(1 / 120, jeepShapes(sim, this.jeep.bumpers));
     }
+    this._drown(creek);
+    this.scenery.covers?.press(sim);
+    creek?.print(sim, dt);
+    this.scenery.water?.stir(sim, dt);
+    this.cling.update(sim, dt);
     this._dust(dt);
+    this._winching();
     this._rescue(dt);
     if (!this.driver.closed) this._milestones();
+  }
+
+  /** An engine runs in water until it breathes some in. */
+  _drown(creek) {
+    const room = creek?.room ?? Infinity;
+    if (room < 0 && this.motor.on) {
+      this.ignite(false);
+      this.say('Water reached the air intake and the engine died. Winch the Jeep out, or press R to start over.', 8);
+    } else if (room < 0.15 && this.motor.on && !this.warned) this.say(`Careful: the water is ${Math.round(100 * room)} cm below the air intake.`, 5);
+    if (room < 0.15 || room > 0.3) this.warned = room < 0.15;
   }
 
   /** On a trail with two ends: say what is coming up, and stop at the top. */
@@ -1152,11 +1454,54 @@ class App {
     if (calm.matches) return;
     for (const w of this.sim.wheels) {
       if (!w.load) continue;
+      const r = () => Math.random() - 0.5, [x, y, z] = w.contact;
+      if (this._wade(w, dt, r) || this._fling(w, dt, r) || w.wet > 0.4) continue; // no dust from wet ground
       const churn = Math.max(0, w.slipSpeed - 0.5) * 0.5 + Math.max(0, Math.abs(this.sim.speed) - 3) * 0.12;
       if (Math.random() > churn * dt * 22) continue;
-      const [x, y, z] = w.contact, r = () => Math.random() - 0.5, s = Math.sign(w.spin) * Math.min(3, w.slipSpeed) * 0.4;
+      const s = Math.sign(w.spin) * Math.min(3, w.slipSpeed) * 0.4;
       this.scenery.kick(x + r() * 0.2, y + 0.06, z + r() * 0.2, this.sim.R[0] * s + r() * 0.5, 0.35 + Math.random() * 0.5, this.sim.R[6] * s + r() * 0.5, 0.35 + Math.random() * 0.35);
     }
+  }
+
+  /** A wheel in the creek throws the water up in front and to the sides. Returns false if this one is dry, or only drips. */
+  _wade(w, dt, r) {
+    const { sim, scenery } = this;
+    if (!scenery.water || w.wet < 0.1) return false;
+    const { R } = sim, c = Math.cos(w.steer), s = Math.sin(w.steer), bx = R[0] * c - R[2] * s, bz = R[6] * c - R[8] * s, [x, , z] = w.centre;
+    if (!w.deep) {
+      if (Math.random() < 6 * w.wet * dt) scenery.splash('water', x + 0.5 * r(), w.centre[1] - 0.6 * w.radius, z + 0.5 * r(), sim.v[0] * 0.5, 0, sim.v[2] * 0.5, 0.012);
+      return false;
+    }
+    const fast = Math.abs(sim.speed), stir = Math.min(1, w.deep / 0.2) * (0.8 * fast ** 1.5 + 1.2 * w.slipSpeed), way = Math.sign(sim.speed || 1), level = w.centre[1] - w.radius + w.deep;
+    for (let n = stir * dt * 60; n > Math.random(); n--) {
+      const ahead = way * w.radius * (0.9 * Math.random() - 0.1), side = (Math.random() < 0.5 ? -1 : 1) * (0.14 + 0.08 * Math.random()), out = (0.3 + 0.35 * fast) * Math.random() * Math.sign(side), go = 0.75 * fast * way * Math.random();
+      scenery.splash('water', x - bx * ahead + bz * side, level + 0.02, z - bz * ahead - bx * side, -bx * go + bz * out, 0.5 + (0.4 + 0.45 * fast) * Math.random() + 0.3 * w.slipSpeed * Math.random(), -bz * go - bx * out, 0.006 + 0.014 * Math.random() ** 2);
+    }
+    for (let n = stir * dt * 9; n > Math.random(); n--) {
+      const side = (Math.random() < 0.5 ? -1 : 1) * 0.2, ahead = way * w.radius * (0.8 * Math.random() - 0.1), out = 0.3 * fast * side * 5 * Math.random();
+      scenery.splash('spray', x - bx * ahead + bz * side, level + 0.05, z - bz * ahead - bx * side, -bx * 0.5 * fast * way + bz * out, 0.4 + 0.42 * fast * Math.random(), -bz * 0.5 * fast * way - bx * out, 0.12 + 0.2 * Math.random());
+    }
+    return true;
+  }
+
+  /** Mud and snow fly off the back of the tread. Returns false if this wheel is in neither. */
+  _fling(w, dt, r) {
+    const { sim, scenery } = this, most = w.on.indexOf(Math.max(...w.on));
+    if (!scenery.splash || ![MUD, SNOW, PACKED].includes(most)) return false;
+    const rim = w.spin * w.radius, fast = Math.abs(rim), way = Math.sign(rim), { R } = sim, c = Math.cos(w.steer), s = Math.sin(w.steer);
+    const bx = R[0] * c - R[2] * s, bz = R[6] * c - R[8] * s; // toward the back of the wheel
+    const lumps = most === PACKED ? 0.1 * w.slipSpeed : 0.45 * fast + 1.1 * w.slipSpeed;
+    for (let n = lumps * dt * 16; n > Math.random(); n--) {
+      // Let go somewhere on the way up, about as fast as the tread there.
+      const turn = 0.35 + 0.9 * Math.random(), v = fast * (0.55 + 0.5 * Math.random()), side = 0.26 * r(), out = way * w.radius * Math.sin(turn), go = way * v * Math.cos(turn) - 0.9 * sim.speed, drift = 0.8 * r();
+      scenery.splash(most === MUD ? 'mud' : 'snow', w.centre[0] + bx * out + bz * side, w.centre[1] + 0.05 - w.radius * Math.cos(turn), w.centre[2] + bz * out - bx * side,
+        bx * go + bz * drift, v * Math.sin(turn) + 0.4 * Math.random(), bz * go - bx * drift, 0.015 + 0.045 * Math.random() ** 2);
+    }
+    if (most !== MUD && Math.random() < (0.12 * fast + 0.5 * w.slipSpeed) * dt * 14) {
+      const [x, y, z] = w.contact, back = 0.3 * way;
+      scenery.splash('powder', x + bx * back + 0.2 * r(), y + 0.18, z + bz * back + 0.2 * r(), bx * back + 0.4 * r(), 0.3 + 0.5 * Math.random(), bz * back + 0.4 * r(), 0.22 + 0.25 * Math.random());
+    }
+    return true;
   }
 
   /** Down the hillside, or lying on its side: put it back. */
@@ -1164,6 +1509,7 @@ class App {
     const { sim } = this;
     if (!Number.isFinite(sim.pos[1]) || this.terrain.lost(sim.pos)) {
       const { x, z, heading } = this.driver.spot(this.driver.nearest(sim.pos[0] || 0, sim.pos[2] || 0));
+      this.unhook();
       sim.w = [0, 0, 0];
       sim.place(x, z, heading, 0.3);
       this.rig.started = false;
@@ -1175,6 +1521,7 @@ class App {
     this.over = over ? (this.over ?? 0) + dt : 0;
     if (this.over > 1.8) {
       this.over = 0;
+      this.unhook();
       sim.place(sim.pos[0], sim.pos[2], Math.atan2(-sim.R[6], sim.R[0]), 0.2);
       this.say('Set back on its wheels.');
     }
@@ -1196,35 +1543,62 @@ class App {
     this.jeep.setLamps({ head: this.on.lights, brake, dark: this.daylight.dark });
   }
 
-  /** Give up some sharpness, and some grass, if frames are taking too long to draw. */
-  _pace(real, began) {
-    if (this.timed) {
-      // Wait for the graphics card, to see how long a frame really takes.
-      const gl = this.renderer.getContext();
-      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
-      if (this.timed.push(performance.now() - began) < 4) return;
-      const took = this.timed.reduce((sum, ms) => sum + ms, 0) / 4000;
-      this.timed = null;
-      if (took > this.slow * 0.6) this._ease(); // otherwise the browser or the screen is what holds the pace down
-      return;
-    }
-    if (real > 0.25) return; // a pause, not a slow frame
-    this.slow = (this.slow ?? 0.016) * 0.96 + real * 0.04;
-    if (this.tick % 45 === 0 && this.tick >= 90 && this.slow > 0.026) this.timed = [];
+  /** Draw with the sharpness and the detail the graphics card can keep up with. */
+  _draw(eased = false) {
+    const { pace, scenery, outdoors } = this;
+    this.scale = pace.scale;
+    this._resize();
+    if (!scenery) return;
+    scenery.detail = pace.detail;
+    outdoors.ease(pace.eased, scenery.pictures);
+    outdoors.coarse(pace.eased);
+    if (eased) scenery.ease?.();
   }
 
-  _ease() {
-    const least = phone ? 0.8 : 0.75;
-    if (this.scale > least) {
-      this.scale = Math.max(least, this.scale * 0.82);
-      this._resize();
+  _pace(real, began) {
+    const gl = this.renderer.getContext(), { scale } = this;
+    if (this.pace.frame(real, began, () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)))) this._draw(this.pace.eased && this.pace.scale <= scale);
+    if (this.tick % 30 === 0 && !$('setup').hidden) this._pictureNow();
+  }
+
+  /** The Picture buttons in Settings, and how it runs. */
+  _pictures() {
+    const all = $('pictures');
+    for (const [key, { name }] of Object.entries(PICTURES)) {
+      const b = el('button', name);
+      b.type = 'button';
+      b.dataset.picture = key;
+      all.append(b);
     }
-    this.scenery.detail = Math.max(0.35, this.scenery.detail * 0.8);
-    this.scenery.ease?.();
+    all.addEventListener('click', (e) => {
+      const key = e.target.closest('button')?.dataset.picture;
+      if (!key) return;
+      this.pace.choose(key);
+      this._draw();
+      this._pictureNow();
+    });
+    this._pictureNow();
+  }
+
+  _pictureNow() {
+    const { pace } = this;
+    for (const b of $('pictures').children) b.setAttribute('aria-pressed', b.dataset.picture === pace.choice);
+    this.card ??= cardName(this.renderer.getContext());
+    const share = Math.round((100 * pace.scale) / pace.dots);
+    $('pictureNow').textContent = `${Math.round(1 / pace.slow)} frames a second at ${share}% sharpness${this.card ? `, drawn by ${this.card}` : ''}.`;
   }
 }
 
+/** What draws the picture, as far as the browser tells: "Intel Iris Xe Graphics". */
+function cardName(gl) {
+  const info = gl.getExtension('WEBGL_debug_renderer_info'), name = String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+  return (/^ANGLE \((?:[^,]*, )?(.*?)(?: \(0x[\da-f]+\))?(?: Direct3D.*|, .*)?\)$/i.exec(name)?.[1] ?? name).replace('ANGLE Metal Renderer: ', '').replace(/\((R|TM)\)/g, '').replace(/\s+/g, ' ').trim();
+}
+
 const snap = (v) => (Math.abs(v) < 0.04 ? 0 : v);
+
+/** What the winch is hooked to. */
+const named = ({ plant }) => (plant ? `a ${Math.round(plant.thick * 100)} cm tree` : 'a big rock');
 
 function el(tag, text) {
   const e = document.createElement(tag);

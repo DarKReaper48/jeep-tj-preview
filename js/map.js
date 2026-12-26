@@ -1,6 +1,8 @@
 // The map in the Navigate menu: the lie of the land from above, the trail, its waypoints and the Jeep.
 
 const PIN = 9; // radius of a waypoint's pin, in CSS pixels
+// Soft ground, in full sun and in full shade.
+const SOFT = { mud: [[122, 90, 64], [52, 37, 27]], snow: [[252, 253, 255], [150, 166, 192]], sand: [[252, 232, 184], [150, 122, 82]], water: [[126, 176, 204], [84, 134, 166]] };
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 export class TrailMap {
@@ -42,7 +44,8 @@ export class TrailMap {
       for (let i = 0; i < W; i++) {
         const k = j * (W + 1) + i, dx = ((heights[k + 1] - heights[k]) / step) * 1.6, dz = ((heights[k + W + 1] - heights[k]) / step) * 1.6;
         const lit = clamp((0.72 + 0.5 * (dx + dz)) / Math.sqrt(1 + dx * dx + dz * dz), 0, 1);
-        for (let c = 0; c < 3; c++) image.data[p++] = shade[c] + (sun[c] - shade[c]) * lit;
+        const x = this.x + (i - W / 2) * step, z = this.z + (j - H / 2) * step, soft = SOFT[terrain.creek?.levelAt(x, z) > -Infinity ? 'water' : terrain.coverAt?.(x, z)?.kind], a = soft?.[0] ?? sun, b = soft?.[1] ?? shade;
+        for (let c = 0; c < 3; c++) image.data[p++] = b[c] + (a[c] - b[c]) * lit;
         image.data[p++] = 255;
       }
     }

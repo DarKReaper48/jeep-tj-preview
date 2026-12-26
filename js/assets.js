@@ -122,14 +122,24 @@ export async function loadRocks({ lite }) {
 }
 
 /** Plants made of flat cards: colour with the cut-out in alpha, and the shapes. */
-export async function loadPlants({ lite }) {
+export async function loadPlants({ lite, folder = 'scene/plants', name = 'plants' }) {
   const tag = lite ? '512' : '1k';
-  const [colour, cut, shapes] = await Promise.all([picture(`scene/plants/${tag}-colour.webp`), picture(`scene/plants/${tag}-cut.webp`), optional('scene/plants/plants.glb')]);
+  const [colour, cut, shapes] = await Promise.all([picture(`${folder}/${tag}-colour.webp`), picture(`${folder}/${tag}-cut.webp`), optional(`${folder}/${name}.glb`)]);
   const { width: w, height: h } = colour, a = new Uint8Array(w * h * 4);
   mixChannels([w, h], [[colour, 0, 0, 0], [colour, 0, 0, 1], [colour, 0, 0, 2], [cut, 0, 0, 0]], a, 0);
   colour.close();
   cut.close();
   return { colour: finish(new THREE.DataTexture(a, w, h), { colour: true, anisotropy: lite ? 2 : 4, wrap: THREE.ClampToEdgeWrapping }), shapes };
+}
+
+/** Young firs and pines: their boughs as cards, and `about` with the line of each trunk and where its bark is. */
+export async function loadTrees({ lite }) {
+  const [trees, about] = await Promise.all([loadPlants({ lite, folder: 'scene/trees', name: 'trees' }), fetch('scene/trees/trees.json').then((r) => r.json())]);
+  for (const [name, { boundingBox: b }] of Object.entries(trees.shapes ?? {})) {
+    // A seedling is all twigs. Its stem is a straight one.
+    about[name] ??= { high: b.max.y, wide: b.max.x - b.min.x, rings: [[0, 0, 0, 1], [0, 0.85 * b.max.y, 0, 0.3]], bark: about[name.startsWith('fir') ? 'firA' : 'pineB'].bark };
+  }
+  return { ...trees, about };
 }
 
 /** The steel drum: three paint colours side by side with the roughness in alpha, and a normal map. */

@@ -4,12 +4,17 @@ A Jeep TJ modelled at full scale in Autodesk Fusion, that you can drive in the b
 
 **[Open the preview](https://darkreaper48.github.io/jeep-tj-preview/)**
 
-![The Jeep in Pritchett Canyon in the preview](preview.jpg)
+![The Jeep crossing the creek in the preview](preview.jpg)
 
 - **Two trails:** a made-up hilltop loop, and the real Pritchett Canyon near Moab, Utah, to scale and 6.9 km long.
   [Open straight in the canyon](https://darkreaper48.github.io/jeep-tj-preview/?trail=pritchett).
 - **Drive** with W A S D or the arrow keys, or with the pedals on a phone. **Navigate** has a map, the
   waypoints, the other trail and **Start auto drive**, which does the driving for you.
+- **Hilltop spots:** a mud pit, a snowy hill, soft sand, trees to push through, a bank to winch up and a creek to cross. They are
+  all waypoints.
+- **Cinematic** is a view that films the Jeep by itself.
+- **Winch:** the button shows when a tree or rock is in reach.
+- **Running slowly?** **Picture** in Settings chooses between sharp and smooth.
 - **Tires:** 5 to 35 psi, under the gear. With less air the tread wraps over the rocks.
 - **Sound:** start the engine and hear it, the gravel and the suspension. The gear has the volume and a tuner
   for the mix and the muffler.
@@ -39,6 +44,13 @@ from a plain file.
 
 | Release | Date | What changed | Jeep shown |
 | --- | --- | --- | --- |
+| 12 | 26 December 2026 | Water. A creek runs from the snow across the second loop of the hilltop, about 35 cm deep at **Creek ford**, a new waypoint. It holds the Jeep back, more so the faster it goes, and lifts some of its weight off the tires. Wet tires grip less, on a rock slab right behind the ford most of all, until they have rolled dry, and they leave wet tracks that dry again. The creek washes mud and snow off, splashes, and can be heard. **Show forces** says when a tire is on wet ground. **Deep pool**, another waypoint, drowns the engine once the water reaches the air box. The ground costs a third to a half less to draw, slow computers are noticed sooner, and **Picture** in Settings chooses between sharp and smooth | Version 37 |
+| 11 | 26 December 2026 | The winch works. The camera steps back to show every tree and rock the line can reach, and it hooks to the one you press, pulls the Jeep in or lets it down with the pull and line of a Warn M8000, six times as fast as the real one. The line drags the nose to the side it pulls from, bends over the ground and snaps when overloaded, and thin trees give way. **Winch bank**, a new waypoint on the hilltop, is too steep for the tires and has a pine on top. New sounds for the motor and the line | Version 37 |
+| 10 | 26 December 2026 | Every tree, sapling and bush on both trails can be hit. Brush drags along the body and springs back, saplings whip back or snap, trees up to about 12 cm can be pushed over, and thicker trunks stop the Jeep, more so the slower it goes. **Trees and brush**, a new waypoint on the hilltop, runs through a stand of young firs and pines between the mud pit and the snow. The canyon's 12,110 trees and shrubs each have a stem to match their measured height. Sounds for branches along the body and for wood that cracks and falls | Version 37 |
+| 9 | 26 December 2026 | The hilltop is bigger, with a second loop through a mud pit, over a snowy hill and across soft sand. Mud, packed snow and loose snow each have their own grip and drag. The tires leave tracks with their tread in them, throw up mud and snow, and carry some of it along on the Jeep. New sounds for mud and snow, and four new waypoints. Auto drive goes round both loops | Version 37 |
+| 8 | 26 December 2026 | **Cinematic**, a fifth view that films the Jeep by itself: it cuts between trackside, wheel and high shots on both trails while you or auto drive do the driving. Drag to take the camera yourself for a moment. With auto drive on, the controls fade out until you touch the screen. Fixed: changing views swung the picture around the Jeep, and the gear ran off the edge of narrow phones | Version 37 |
+| 7 | 26 December 2026 | Tires lose grip as they are loaded harder, so leaning on two of them costs traction, and dig deeper into sand. Springs with soft and firm turns, foam bump stops that squash, and shocks that are easy in and firm out: a 30 cm drop settles in 1.1 seconds instead of 1.7. **Suspension** in Settings sets ride height, springs and shocks. Taking the hardtop off takes its 66 kg off. In the canyon, sharper rock on steep walls, warmer boulders and far fewer stray dots in the ground | Version 37 |
+| 6 | 25 December 2026 | Rock, dirt, gravel and sand each have their own grip and drag, worked out for every patch of tire, and letting air out helps most in sand. Pritchett Canyon has 1.6 km of loose sand. **Show forces** in Settings shows the load and grip of each tire, the centre of gravity and how close the Jeep is to tipping. Tires hold as well sideways as they do forward. Auto drive takes a faster run at a climb it slipped on | Version 37 |
 | 5.2 | 25 December 2026 | Pritchett Canyon's nine big obstacles reshaped after trail photographs: sharp ledges, undercuts, boulders and stacked stones. Rocker Knocker, Axle Hill and Rock Pile moved to the steps the photographs show. New waypoints: The Tube, Hot Tub and Staircase. Pins on the small map no longer cover each other | Version 36 |
 | 5.1 | 25 December 2026 | Fixed: the glare of the headlights cut through the grille, hood and fenders, and bright patches showed on the doors and other panels from a distance | Version 36 |
 | 5 | 25 December 2026 | A cleaner screen: only the driving controls, 4-Lo and Lockers stay on it. A Navigate menu with a map, auto drive and waypoints, which asks before it switches trails. A photo mode that stops time, with the time of day, steering, Inspect and a Save picture button. Tire pressure and sound moved to Settings. Shadows with detail in them instead of black, headlights without a hard edge, and no more flicker on phones while driving | Version 36 |
@@ -53,6 +65,7 @@ Version numbers are the ones Fusion gives each save of the design.
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 37 | 25 December 2026 | Hoses, brake lines and the tailpipe no longer run through other parts. Battery, fuse box, coolant bottle, pedals and heater hoses have mounts. Metallic gold paint, dark glass in the hardtop, deeper headlights with a small bulb |
 | 36 | 24 December 2026 | Inner fenders follow the taper of the grille, and a bar that doesn't belong is gone |
 | 35 | 24 December 2026 | Front fenders line up with the rock sliders, which now reach under the fender tube |
 | 34 | 24 December 2026 | Front axle center section in the style of the rear one, still with a high pinion |

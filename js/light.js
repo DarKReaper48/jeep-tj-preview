@@ -7,8 +7,8 @@ import * as THREE from 'three';
 /** The live shadow window that follows the Jeep: half its width, and how deep it looks, in metres. */
 const NEAR = 5.4, REACH = 109;
 const DUST = [0.3, 0.2, 0.12]; // what the trail leaves on the Jeep
-/** Ground covered by the open-sky map: half sizes in metres. */
-export const OPEN = { x: 48, z: 37 };
+/** Ground covered by the open-sky map: its middle and its half sizes in metres. */
+export const OPEN = { at: [0, -27], x: 48, z: 64 };
 /** Ground around the Jeep covered by its own soft shadow, in the model frame. */
 const PATCH = { x: 1.35, w: 3.6, h: 2.5 };
 
@@ -27,11 +27,15 @@ THREE.ShaderChunk.tonemapping_pars_fragment = replaceOnce(THREE.ShaderChunk.tone
 THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
   /#if defined\( SHADOWMAP_TYPE_PCF \)[\s\S]*?#elif defined\( SHADOWMAP_TYPE_PCF_SOFT \)/,
   `#if defined( SHADOWMAP_TYPE_PCF )
-    #ifndef SHADOW_TAPS
+    #ifdef SHADOW_TAPS
+      float taps = min(float(SHADOW_TAPS), uTaps);
+    #else
       #define SHADOW_TAPS 6
+      float taps = 6.0;
     #endif
     float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))), spread = shadowRadius;
-    if (shadowRadius < 0.0) {
+    if (shadowRadius < 0.0 && taps < 7.0) spread = 1.7;
+    else if (shadowRadius < 0.0) {
       float gap = 0.0, found = 0.0;
       for (int k = 0; k < 8; k++) {
         float a = turn + float(k) * 2.3999632, d = unpackRGBAToDepth(texture2D(shadowMap, shadowCoord.xy + vec2(cos(a), sin(a)) * sqrt(float(k) + 0.5) * 3.2 / shadowMapSize));
@@ -42,26 +46,29 @@ THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fra
     }
     shadow = 0.0;
     for (int k = 0; k < SHADOW_TAPS; k++) {
+      if (float(k) >= taps) break;
       float a = turn + float(k) * 2.3999632;
-      shadow += texture2DCompare(shadowMap, shadowCoord.xy + vec2(cos(a), sin(a)) * sqrt((float(k) + 0.5) / float(SHADOW_TAPS)) * spread / shadowMapSize, shadowCoord.z);
+      shadow += texture2DCompare(shadowMap, shadowCoord.xy + vec2(cos(a), sin(a)) * sqrt((float(k) + 0.5) / taps) * spread / shadowMapSize, shadowCoord.z);
     }
-    shadow /= float(SHADOW_TAPS);
+    shadow /= taps;
   #elif defined( SHADOWMAP_TYPE_PCF_SOFT )`);
 
 /** GLSL: how much of the sun gets past what is in a far shadow map. Smoother where the pixels to spare are, so leaves don't fall as squares. */
 const LIT = `
+uniform float uTaps; // samples taken of a shadow: fewer on a slow graphics card, which also leaves out the finest work on the ground
 float lit(highp sampler2DShadow map, vec3 q, float t) {
 #if SHADOW_TAPS > 6
-  float s = 0.0;
-  for (int k = 0; k < 9; k++) {
-    vec2 o = vec2(k % 3, k / 3) - 1.0;
-    s += (2.0 - abs(o.x)) * (2.0 - abs(o.y)) * texture(map, q + vec3(o * 1.5 * t, 0.0));
+  if (uTaps > 6.5) {
+    float s = 0.0;
+    for (int k = 0; k < 9; k++) {
+      vec2 o = vec2(k % 3, k / 3) - 1.0;
+      s += (2.0 - abs(o.x)) * (2.0 - abs(o.y)) * texture(map, q + vec3(o * 1.5 * t, 0.0));
+    }
+    return s / 16.0;
   }
-  return s / 16.0;
-#else
+#endif
   return 0.25 * (texture(map, q + vec3(-0.6 * t, -1.1 * t, 0.0)) + texture(map, q + vec3(1.1 * t, -0.6 * t, 0.0))
     + texture(map, q + vec3(-1.1 * t, 0.6 * t, 0.0)) + texture(map, q + vec3(0.6 * t, 1.1 * t, 0.0)));
-#endif
 }`;
 
 const HILLTOP = `
@@ -83,7 +90,7 @@ float farSun(vec3 p, vec3 n) {
 }
 /** Share of the sky that can be seen from the ground here. */
 float openGround(vec3 p) {
-  vec2 uv = p.xz / vec2(${(2 * OPEN.x).toFixed(1)}, ${(2 * OPEN.z).toFixed(1)}) + 0.5;
+  vec2 uv = (p.xz - vec2(${OPEN.at.map((v) => v.toFixed(1)).join(', ')})) / vec2(${(2 * OPEN.x).toFixed(1)}, ${(2 * OPEN.z).toFixed(1)}) + 0.5;
   vec2 e = abs(uv - 0.5) * 2.0;
   return mix(texture2D(uOpen, uv).r, 1.0, smoothstep(0.92, 1.0, max(e.x, e.y)));
 }`;
@@ -140,6 +147,35 @@ varying float vShade;
 varying vec3 vRest;
 uniform mat4 uJeep;
 uniform float uDust;
+uniform sampler2D uSplat;
+uniform vec4 uStuck; // mud on the tires, on the body, snow on the tires, on the body
+uniform vec2 uSoaked; // water on the tires, and on the body
+/** How wet this spot is: all of the tires, and what the spray reaches low on the body. */
+float soaked() {
+  #ifdef TIRE
+    return uSoaked.x;
+  #else
+    return uSoaked.y > 0.01 ? uSoaked.y * smoothstep(0.95, 0.5, (uJeep * vec4(vWorld, 1.0)).y + 0.25 * texture2D(uSplat, vRest.xy * 0.9 + vRest.z).b) : 0.0;
+  #endif
+}
+/** How much of this spot is under mud, and under snow: splashed up from below, most of it behind the wheels. */
+vec2 stuck(vec3 up) {
+  if (uStuck.x + uStuck.y + uStuck.z + uStuck.w < 0.01) return vec2(0.0);
+  vec2 p = vRest.xy + vRest.z * vec2(0.71, 0.53);
+  vec4 a = texture2D(uSplat, p * 0.62), b = texture2D(uSplat, p * 1.9 + 0.4);
+  float n = 0.3 * a.r + 0.32 * a.b + 0.2 * b.b + 0.18 * b.a;
+  #ifdef TIRE
+    // The gaps of the tread fill up first.
+    n = 0.6 * n + 0.4 * vShade;
+    return smoothstep(-0.05, 0.05, uStuck.xz * vec2(0.8, 0.72) - n + 0.04) * step(0.02, uStuck.xz);
+  #else
+    vec3 q = (uJeep * vec4(vWorld, 1.0)).xyz;
+    float low = smoothstep(1.2, 0.35, q.y), behind = (exp(-pow((q.x - 0.62) / 0.4, 2.0)) + exp(-pow((q.x - 3.05) / 0.45, 2.0))) * smoothstep(1.35, 0.8, q.y);
+    float outside = max(smoothstep(0.14, 0.32, vShade), smoothstep(0.7, 0.6, q.y)); // not on the seats
+    vec2 amount = uStuck.yw * vec2(0.16 + 0.66 * low + 0.34 * behind, 0.12 + 0.5 * low + 0.24 * behind) + vec2(0.0, 0.1 * uStuck.w * smoothstep(0.6, 0.95, up.y));
+    return outside * smoothstep(-0.035, 0.035, amount - n * 0.95 + 0.06) * step(0.02, uStuck.yw);
+  #endif
+}
 float dusty(vec3 up) {
   float y = (uJeep * vec4(vWorld, 1.0)).y;
   float patchy = 0.75 + 0.25 * sin(vRest.x * 11.0 + 2.0 * sin(vRest.y * 7.0)) * sin(vRest.z * 9.0 + 2.0 * sin(vRest.x * 5.0));
@@ -158,7 +194,7 @@ vec3 bounced(float open, vec3 c) {
  * their picture, and rock right in front of them isn't bleached white.
  */
 const LIGHTS = replaceOnce(THREE.ShaderChunk.lights_fragment_begin, 'inSpotLightMap ? directLight.color * spotColor.rgb : directLight.color;',
-  'inSpotLightMap ? directLight.color * spotColor.rgb : vec3( 0.0 ); directLight.color /= 1.0 + 0.03 * directLight.color.r;');
+  'inSpotLightMap ? directLight.color * spotColor.rgb : vec3( 0.0 ); directLight.color /= 1.0 + 0.03 * directLight.color.r;\n\t\t\t// A lamp that is off, or doesn\'t reach this far, needs no shadow.\n\t\t\tdirectLight.visible = directLight.visible && directLight.color.r > 0.0001;');
 const SUNLIGHT = replaceOnce(
   replaceOnce(LIGHTS, 'getDirectionalLightInfo( directionalLight, directLight );', `getDirectionalLightInfo( directionalLight, directLight );
     if (directLight.visible) directLight.color *= farSun(vWorld, inverseTransformDirection(nonPerturbedNormal, viewMatrix));`),
@@ -179,11 +215,13 @@ export class Outdoors {
     this.hide = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 4 });
     const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
     white.needsUpdate = true;
+    const black = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+    black.needsUpdate = true;
     this.far = new Sweep(renderer, lite ? 2048 : 4096);
-    this.reach = lite ? 52 : 60;
+    this.reach = wide ? (lite ? 52 : 60) : lite ? 72 : 78;
     this.uniforms = {
-      uSH: { value: daylight.sh }, uHaze: { value: daylight.haze }, uFar: { value: this.far.depth }, uFarMatrix: { value: this.far.matrix }, uFarTexel: { value: 1 / this.far.size },
-      uOpen: { value: white }, uPatch: { value: white }, uJeep: { value: new THREE.Matrix4() }, uUnder: { value: 1 }, uTime: { value: 0 }, uDust: { value: 0 }, uDirt: { value: new THREE.Vector3(...(wide?.dirt ?? DUST)) },
+      uTaps: { value: lite ? 6 : 14 }, uSH: { value: daylight.sh }, uHaze: { value: daylight.haze }, uFar: { value: this.far.depth }, uFarMatrix: { value: this.far.matrix }, uFarTexel: { value: 1 / this.far.size },
+      uOpen: { value: white }, uPatch: { value: white }, uJeep: { value: new THREE.Matrix4() }, uUnder: { value: 1 }, uTime: { value: 0 }, uDust: { value: 0 }, uSplat: { value: white }, uStuck: { value: new THREE.Vector4(0, 0, 0, 0) }, uSoaked: { value: new THREE.Vector2() }, uWet: { value: black }, uWetAt: { value: new THREE.Vector4(0, 0, 1, 1) }, uDirt: { value: new THREE.Vector3(...(wide?.dirt ?? DUST)) },
     };
     if (wide) {
       this.middle = new Sweep(renderer, lite ? 1536 : 4096);
@@ -218,14 +256,20 @@ export class Outdoors {
    * diffuseColor, `rough` scales the roughness, `normal` may bend `normal`, `open` scales how much sky
    * is seen and `after` can add to reflectedLight. `own` is for the Jeep, whose corners carry their own soft shading.
    */
-  light(material, { pars = '', vertexPars = '', vertex = '', colour, rough, normal = '', open, after = '', uniforms = {}, own = false, key = '' } = {}) {
+  light(material, { pars = '', vertexPars = '', vertex = '', project = '', colour, rough, normal = '', open, after = '', uniforms = {}, own = false, key = '' } = {}) {
     const standard = material.isMeshStandardMaterial, shiny = material.isMeshPhysicalMaterial && material.clearcoat > 0;
     if (own) {
       vertexPars = 'attribute float shade; varying float vShade; varying vec3 vRest;';
       vertex = 'vShade = shade; vRest = transformed;';
       if (!material.transparent) {
-        colour = `diffuseColor.rgb = mix(diffuseColor.rgb, uDirt, dusty(inverseTransformDirection(normalize(vNormal), viewMatrix)));`;
-        rough = 'mix(1.0, 1.6, min(1.0, dusty(vec3(0.0))))';
+        colour = `
+          vec3 upward = inverseTransformDirection(normalize(vNormal), viewMatrix);
+          vec2 caked = stuck(upward);
+          diffuseColor.rgb = mix(diffuseColor.rgb, uDirt, dusty(upward));
+          diffuseColor.rgb = mix(mix(diffuseColor.rgb, vec3(0.16, 0.105, 0.066) * (0.6 + 0.9 * texture2D(uSplat, vRest.xy * 0.9 + vRest.z).b), caked.x), vec3(0.8, 0.82, 0.85), caked.y);
+          float soak = soaked();
+          diffuseColor.rgb *= 1.0 - 0.45 * soak;`;
+        rough = 'mix(mix(mix(1.0, 1.6, min(1.0, dusty(vec3(0.0)))), 0.62 / roughness, max(caked.x, caked.y)), min(1.0, 0.3 / roughness), 0.85 * soak)';
       }
     }
     material.onBeforeCompile = (shader) => {
@@ -236,12 +280,17 @@ export class Outdoors {
           #ifdef USE_INSTANCING
             w = instanceMatrix * w;
           #endif
-          vWorld = (modelMatrix * w).xyz; }`);
+          vWorld = (modelMatrix * w).xyz; }
+        ${project}`);
       let f = replaceOnce(shader.fragmentShader, '#include <normal_pars_fragment>', `#include <normal_pars_fragment>\n${this.wide ? WIDE : HILLTOP}\n${own ? OWN : SHADED}\n${pars}`);
       if (colour) f = replaceOnce(f, '#include <map_fragment>', colour);
       if (rough) f = replaceOnce(f, '#include <roughnessmap_fragment>', `float roughnessFactor = roughness * (${rough});`);
       f = replaceOnce(f, '#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${normal}`);
       f = replaceOnce(f, '#include <lights_fragment_begin>', `vec3 sunHere = vec3(0.0), sunFrom = vec3(0.0); float sky = openSky(vWorld)${open ? ` * ${open}` : ''};\n${SUNLIGHT}`);
+      if (own && !material.transparent) {
+        f = replaceOnce(f, '#include <metalnessmap_fragment>', 'float metalnessFactor = metalness * (1.0 - max(caked.x, caked.y));');
+        if (shiny) f = replaceOnce(f, '#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.clearcoat *= 1.0 - max(caked.x, caked.y);');
+      }
       if (standard) {
         // In the canyon the Jeep takes the same soft light as the ground it stands on. The reflections alone hold half of it.
         if (this.wide) f = replaceOnce(f, '#include <lights_fragment_maps>', `#include <lights_fragment_maps>
@@ -263,6 +312,34 @@ export class Outdoors {
     return material;
   }
 
+  /**
+   * Save on every dot of the picture: fewer samples in the shadows and fewer photographs mixed on the ground, and
+   * `pictures` read with less care where the ground is seen at a slant. Harder to see than fewer dots.
+   */
+  ease(on = true, pictures = []) {
+    this.uniforms.uTaps.value = on || this.lite ? 6 : 14;
+    const { renderer } = this, gl = renderer.getContext(), can = gl.getExtension('EXT_texture_filter_anisotropic');
+    for (const t of pictures) {
+      const full = (t.userData.anisotropy ??= t.anisotropy), most = on ? Math.min(2, full) : full, there = renderer.properties.get(t).__webglTexture;
+      if (t.anisotropy === most) continue;
+      t.anisotropy = most;
+      if (!there || !can) continue; // it will be when it gets to the graphics card
+      const kind = t.isDataArrayTexture ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D;
+      renderer.state.bindTexture(kind, there);
+      gl.texParameterf(kind, can.TEXTURE_MAX_ANISOTROPY_EXT, most);
+    }
+  }
+
+  /** A live shadow with a quarter of the dots, which is quicker to draw every frame. */
+  coarse(on = true) {
+    const s = this.sun.shadow, size = on || this.lite ? 1024 : 2048;
+    if (s.mapSize.x === size) return;
+    s.mapSize.setScalar(size);
+    s.normalBias = size < 2048 ? 0.016 : 0.01;
+    s.map?.dispose();
+    s.map = null; // three makes a new one
+  }
+
   /** Something fixed that casts shadows across the hilltop. `cut` is a material with holes, for plants. */
   cast(geometry, { solid = true, material = this.hide } = {}) {
     const m = new THREE.Mesh(geometry, material);
@@ -281,7 +358,7 @@ export class Outdoors {
     if (this.wide) return this._followWide(moved);
     if (!moved) return false;
     this.drawn.copy(daylight.direction);
-    this.far.look(this.casters, new THREE.Vector3(0, -1, 0), this.reach, daylight.direction, 130);
+    this.far.look(this.casters, new THREE.Vector3(OPEN.at[0], -1, OPEN.at[1]), this.reach, daylight.direction, 150);
     u.uFarMatrix.value = this.far.matrix;
     return true;
   }
@@ -321,17 +398,17 @@ export class Outdoors {
   /** Work out how much sky each piece of ground can see. Once, when the scene is built. */
   bakeSky() {
     const { renderer } = this, W = this.lite ? 768 : 1152, H = Math.round((W * OPEN.z) / OPEN.x), n = this.lite ? 20 : 32;
-    const sweep = new Sweep(renderer, this.lite ? 1024 : 2048), top = new Sweep(renderer, 1024, { compare: false });
+    const sweep = new Sweep(renderer, this.lite ? 1024 : 2048), top = new Sweep(renderer, this.lite ? 1024 : 2048, { compare: false }), middle = new THREE.Vector3(OPEN.at[0], 0, OPEN.at[1]);
     // Seen from straight above, for the height of the ground and the rocks on it.
     const plants = this.casters.children.filter((m) => !m.userData.solid);
     for (const p of plants) p.visible = false;
-    top.look(this.casters, new THREE.Vector3(), OPEN.x, new THREE.Vector3(0, 1, 0), 40);
+    top.look(this.casters, middle, Math.max(OPEN.x, OPEN.z), new THREE.Vector3(0, 1, 0), 40);
     for (const p of plants) p.visible = true;
     const target = new THREE.WebGLRenderTarget(W, H, { depthBuffer: false });
     const pass = new Accumulate(renderer, target, `
       uniform sampler2D uTop; uniform mat4 uTopBack; uniform vec2 uHalf;
       vec3 place(vec2 uv) {
-        vec4 t = uTopMatrix * vec4((uv.x - 0.5) * 2.0 * uHalf.x, 0.0, (uv.y - 0.5) * 2.0 * uHalf.y, 1.0);
+        vec4 t = uTopMatrix * vec4(${OPEN.at[0].toFixed(1)} + (uv.x - 0.5) * 2.0 * uHalf.x, 0.0, ${OPEN.at[1].toFixed(1)} + (uv.y - 0.5) * 2.0 * uHalf.y, 1.0);
         return (uTopBack * vec4(t.xy, texture2D(uTop, t.xy).r, 1.0)).xyz + vec3(0.0, 0.05, 0.0);
       }`, { uTop: { value: top.depth }, uTopMatrix: { value: top.matrix }, uTopBack: { value: top.matrix.clone().invert() }, uHalf: { value: new THREE.Vector2(OPEN.x, OPEN.z) } }, 'uniform mat4 uTopMatrix;');
     const dirs = [];
@@ -342,7 +419,7 @@ export class Outdoors {
       sum += 1;
     }
     for (const d of dirs) {
-      sweep.look(this.casters, new THREE.Vector3(0, -1, 0), 60, d, 130);
+      sweep.look(this.casters, new THREE.Vector3(OPEN.at[0], -1, OPEN.at[1]), 78, d, 150);
       pass.add(sweep, 1 / sum);
     }
     pass.dispose();

@@ -7,6 +7,8 @@
 //
 // Model frame: metres, X rearward, Y up, Z to the driver's side (left). Forward is -X.
 
+import { SURFACES, loaded } from './surfaces.js';
+import { STANDARD, foam, shock, spring, tune } from './suspension.js';
 import { ANGLE, COS, ROWS, SIN, SPOKES, Tire, inflate } from './tire.js';
 
 const G = 9.81;
@@ -201,7 +203,14 @@ class Wheel {
     this.bx = 0; // tread shear state, long and lateral, -1..1
     this.by = 0;
     this.load = 0;
-    this.slip = 0;
+    this.on = new Float64Array(SURFACES.length); // how much of the load is on each surface
+    this.wet = 0; // how wet the tread is, 0 to 1, and how deep it stands in water, in metres. See creek.js
+    this.deep = 0;
+    this.damp = new Float64Array(SURFACES.length); // how much of the load on each surface is on wet tread or wet ground
+    this.water = [0, 0, 0]; // the water pushing on the wheel, world. Cleared every step
+    this.hold = [0, 0, 0]; // the ground pushing the tire up, world
+    this.grab = [0, 0, 0]; // and along: the friction, without the drag of soft ground
+    this.slip = 0; // share of the grip in use
     this.slipSpeed = 0;
     this.squash = 0;
     this.contact = [0, 0, 0];
@@ -215,7 +224,7 @@ export class VehicleSim {
   /**
    * @param spec geometry read from the model: {front, rear, hull}
    * @param params VEHICLE from config.js
-   * @param world anything with heightAt(x, z)
+   * @param world anything with heightAt(x, z), normalAt(x, z) and perhaps surfaceAt(x, z) and wetAt(x, z)
    */
   constructor(spec, params, world) {
     this.p = params;
@@ -223,6 +232,7 @@ export class VehicleSim {
     this.front = new Axle(spec.front);
     this.rear = new Axle(spec.rear);
     this.axles = [this.front, this.rear];
+    for (const axle of this.axles) for (const c of axle.coils) c.foam = { ...params.foam, ...c.foam };
     this.front.mass = params.frontAxleMass;
     this.rear.mass = params.rearAxleMass;
     this.wheelbase = spec.rear.centre[0] - spec.front.centre[0];
@@ -232,19 +242,20 @@ export class VehicleSim {
       new Wheel(spec.rear.wheels.L, this.rear, false),
       new Wheel(spec.rear.wheels.R, this.rear, false),
     ];
-    this.com = [spec.front.centre[0] + this.wheelbase * (1 - params.frontWeight), params.massHeight, 0];
-    this.hull = spec.hull.map((p) => sub(p, this.com));
+    this.spec = spec;
+    this.whole = [spec.front.centre[0] + this.wheelbase * (1 - params.frontWeight), params.massHeight, 0]; // its centre of mass with the hardtop on
+    this._weigh(true);
 
-    // Preload each coil so the body sits at the ride height it has in Fusion.
+    // Load each coil so the body sits at the ride height it has in Fusion.
     const load = [params.frontWeight, 1 - params.frontWeight];
     this.axles.forEach((axle, i) => {
-      axle.rate = params.springRate[i];
       const lift = axle.coils.reduce((sum, c) => {
         const e = scale(sub(axle.point(c.r0), c.upper), 1 / c.len);
         return sum - e[1];
       }, 0);
-      axle.preload = (params.bodyMass * G * load[i]) / lift;
+      axle.parked = (params.bodyMass * G * load[i]) / lift;
     });
+    this.setSuspension(STANDARD);
 
     this.pos = [0, 0, 0]; // centre of mass, world
     this.q = [0, 0, 0, 1];
@@ -271,6 +282,34 @@ export class VehicleSim {
   setPressure(psi) {
     if (this.air?.psi === psi) return;
     this.air = inflate(psi, this.p.tire, this.wheels[0].radius);
+  }
+
+  /** Ride height, spring rate and shock setting, see suspension.js. What is left out stays as it is. */
+  setSuspension(setup) {
+    this.setup = tune({ ...this.setup, ...setup }, this.p);
+    this.axles.forEach((axle, i) => (axle.coil = { parked: axle.parked, soft: this.setup.soft[i], firm: this.setup.firm[i] }));
+  }
+
+  /** The body's weight, where it acts and how hard it is to turn, with the hardtop on or off. */
+  _weigh(topped) {
+    const { p, spec, whole } = this, off = topped || !spec.top ? 0 : p.hardtop;
+    this.topped = topped;
+    this.bodyMass = p.bodyMass - off;
+    this.com = whole.map((v, k) => (off ? (p.bodyMass * v - off * spec.top[k]) / this.bodyMass : v));
+    // Taking a weight away at an arm from the middle takes this much from each axis.
+    const arm = off ? sub(spec.top, whole) : [0, 0, 0], less = (off * p.bodyMass) / this.bodyMass;
+    this.bodyInertia = p.bodyInertia.map((I, k) => I - less * (dot(arm, arm) - arm[k] ** 2));
+    this.hull = spec.hull.map((h) => sub(h, this.com));
+  }
+
+  /** Put the hardtop on or take it off. The Jeep stays where it is, and then settles on its springs. */
+  setTop(on) {
+    if (on === this.topped) return;
+    const was = this.com;
+    this._weigh(on);
+    const arm = mul(this.R, sub(this.com, was));
+    this.v = add(this.v, cross(mul(this.R, this.w), arm));
+    this.pos = add(this.pos, arm);
   }
 
   _updateRotation() {
@@ -335,11 +374,13 @@ export class VehicleSim {
     this.steer = 0;
     for (const a of this.axles) {
       a.vh = a.vroll = 0;
-      a.solve(0, 0, 4);
+      a.solve(-this.setup.lift, 0, 4);
     }
     for (const w of this.wheels) {
       w.spin = 0;
       w.bx = w.by = 0;
+      w.wet = w.deep = 0;
+      w.water.fill(0);
       w.tire.reset();
     }
   }
@@ -448,15 +489,17 @@ export class VehicleSim {
 
   _tire(w, C, a, V, W, dt) {
     // C centre, a hub axis (to the left), V centre velocity, W axle angular velocity: all world.
-    const { world, air } = this, { tire, F, M } = w;
-    F[0] = F[1] = F[2] = M[0] = M[1] = M[2] = 0;
+    const { world, air } = this, { tire, F, M, on, damp, hold, grab } = w;
+    for (const v of [F, M, hold, grab]) v[0] = v[1] = v[2] = 0;
     w.load = 0;
+    on.fill(0);
+    damp.fill(0);
     const [d0, e0] = inPlane(a);
     const touching = tire.feel(world, C, a, d0, e0);
     if (touching) tire.settle();
     const hits = this._hits || (this._hits = []);
     let count = 0, total = 0;
-    let slipLong = 0, slipLat = 0, squash = 0, middle = 0;
+    let slipLong = 0, slipLat = 0, squash = 0, middle = 0, limit = 0;
     for (let n = 0; touching && n < tire.push.length; n++) {
       if (!tire.push[n]) continue;
       const i = n % SPOKES, row = (n / SPOKES) | 0, defl = tire.depth[n], t = tire.rowRadius(row) - defl;
@@ -480,13 +523,16 @@ export class VehicleSim {
       const ln = 1 / Math.max(1e-6, Math.hypot(lx, ly, lz));
       lx *= -ln; ly *= -ln; lz *= -ln; // forward
       const sx = ny * lz - nz * ly, sy = nz * lx - nx * lz, sz = nx * ly - ny * lx; // to the left
-      const h = hits[count] || (hits[count] = new Float64Array(13));
+      const h = hits[count] || (hits[count] = new Float64Array(14));
       count++;
       h[0] = rx; h[1] = ry; h[2] = rz;
       h[3] = load;
       h[4] = nx; h[5] = ny; h[6] = nz;
       h[7] = lx; h[8] = ly; h[9] = lz;
       h[10] = sx; h[11] = sy; h[12] = sz;
+      h[13] = tire.under[n];
+      on[tire.under[n]] += load;
+      damp[tire.under[n]] += load * Math.max(w.wet, tire.damp[n]);
       total += load;
       middle += load * ANGLE[i];
       // Tread speed over the ground: the spin carries the contact point backwards.
@@ -504,19 +550,28 @@ export class VehicleSim {
       w.slip = w.slipSpeed = 0;
       return;
     }
+    // What each surface holds and how much it drags, for a tire that carries this much.
+    const grips = this._grips || (this._grips = new Float64Array(SURFACES.length)), sinks = this._sinks || (this._sinks = new Float64Array(SURFACES.length));
+    for (let k = 0; k < SURFACES.length; k++) {
+      if (!on[k]) continue;
+      const { grip, sink } = air.on[k], [hold_, drag] = loaded(air.on[k], total);
+      grips[k] = grip * hold_;
+      if (damp[k]) grips[k] *= 1 - ((1 - SURFACES[k].wet) * damp[k]) / on[k];
+      sinks[k] = sink * drag;
+      limit += grips[k] * on[k];
+    }
     slipLong /= total;
     slipLat /= total;
     const slide = Math.hypot(slipLong, slipLat);
-    const rolling = Math.abs(V[0] * e0[0] + V[1] * e0[1] + V[2] * e0[2]);
+    const along = V[0] * e0[0] + V[1] * e0[1] + V[2] * e0[2], rolling = Math.abs(along);
     // Tread blocks shear like springs, then let go at the friction limit.
     const long = 0.014 * air.give, lat = 0.02 * air.give;
-    const decay = slide / long + rolling / 0.17;
+    const decay = Math.hypot(slipLong / long, slipLat / lat) + rolling / 0.17; // so a steady slide uses all the grip, whichever way it goes
     w.bx = (w.bx - (dt * slipLong) / long) / (1 + dt * decay);
     w.by = (w.by - (dt * slipLat) / lat) / (1 + dt * decay);
     tire.shift[0] = clamp(w.bx, -1, 1) * long;
     tire.shift[1] = clamp(w.by, -1, 1) * lat;
     tire.middle = middle / total;
-    const limit = air.grip * total;
     let fx = limit * w.bx - 3600 * slipLong * Math.min(1, total / 4000);
     let fy = limit * w.by - 3600 * slipLat * Math.min(1, total / 4000);
     const f = Math.hypot(fx, fy);
@@ -524,21 +579,26 @@ export class VehicleSim {
       fx *= limit / f;
       fy *= limit / f;
     }
-    // Rolling resistance of soft ground and big mud tires.
-    fx /= total;
-    fy /= total;
+    // Each patch of tread takes its share of the friction, by what it stands on.
+    fx /= limit;
+    fy /= limit;
+    // Soft ground piles up ahead of the tire and pushes back on the hub. It takes no grip.
+    const plough = clamp(along / 0.3, -1, 1);
     let px = 0, py = 0, pz = 0;
     for (let i = 0; i < count; i++) {
-      const h = hits[i], N = h[3];
-      const gx = N * (h[4] + fx * h[7] + fy * h[10]);
-      const gy = N * (h[5] + fx * h[8] + fy * h[11]);
-      const gz = N * (h[6] + fx * h[9] + fy * h[12]);
-      F[0] += gx; F[1] += gy; F[2] += gz;
+      const h = hits[i], N = h[3], mu = grips[h[13]], back = sinks[h[13]] * plough;
+      const gx = N * (h[4] + mu * (fx * h[7] + fy * h[10]));
+      const gy = N * (h[5] + mu * (fx * h[8] + fy * h[11]));
+      const gz = N * (h[6] + mu * (fx * h[9] + fy * h[12]));
+      F[0] += gx - N * back * h[7]; F[1] += gy - N * back * h[8]; F[2] += gz - N * back * h[9];
+      hold[0] += N * h[4]; hold[1] += N * h[5]; hold[2] += N * h[6];
+      grab[0] += gx; grab[1] += gy; grab[2] += gz;
       M[0] += h[1] * gz - h[2] * gy;
       M[1] += h[2] * gx - h[0] * gz;
       M[2] += h[0] * gy - h[1] * gx;
       px += N * h[0]; py += N * h[1]; pz += N * h[2];
     }
+    for (let k = 0; k < 3; k++) grab[k] -= hold[k];
     w.load = total;
     w.slip = f >= limit ? 1 : f / limit;
     w.slipSpeed = slide;
@@ -608,12 +668,12 @@ export class VehicleSim {
     const g = mulT(R, [0, -G, 0]);
 
     // Body.
-    M[0] = M[11] = M[22] = p.bodyMass;
+    M[0] = M[11] = M[22] = this.bodyMass;
     for (let i = 0; i < 3; i++) {
-      M[(3 + i) * 11] = p.bodyInertia[i];
-      Q[i] += p.bodyMass * g[i];
+      M[(3 + i) * 11] = this.bodyInertia[i];
+      Q[i] += this.bodyMass * g[i];
     }
-    const Iw = [p.bodyInertia[0] * w[0], p.bodyInertia[1] * w[1], p.bodyInertia[2] * w[2]];
+    const Iw = this.bodyInertia.map((I, k) => I * w[k]);
     const gyro = cross(w, Iw);
     for (let i = 0; i < 3; i++) Q[3 + i] -= gyro[i];
 
@@ -678,17 +738,17 @@ export class VehicleSim {
         return [len, -rate];
       };
       for (const c of axle.coils) {
-        const [len] = speedOf(c.r0, c.upper);
+        const [len, rate] = speedOf(c.r0, c.upper);
         c.compression = c.len - len;
-        push(c.r0, c.upper, Math.max(0, axle.preload + axle.rate * c.compression));
+        const stop = c.foam;
+        c.squeeze = Math.max(0, c.compression - stop.gap);
+        push(c.r0, c.upper, spring(c.compression + this.setup.lift, axle.coil, p.coil) + foam(c.squeeze, rate, stop));
       }
       for (const s of axle.shocks) {
         const [len, rate] = speedOf(s.r0, s.upper);
         s.compression = s.len - len;
-        // Digressive valving: firm at walking pace, blows off on hard hits.
-        const c = rate > 0 ? p.damping[0] : p.damping[1];
-        let f = (c * rate) / (1 + 0.55 * Math.abs(rate));
-        const over = s.compression - (s.travel[1] - 0.012);
+        let f = shock(rate, this.setup.shocks);
+        const over = s.compression - (s.travel[1] - 0.004);
         const under = s.travel[0] + 0.008 - s.compression;
         if (over > 0) f += p.bumpRate * over * (1 + over * 30) + 6000 * Math.max(0, rate);
         if (under > 0) f -= p.bumpRate * under * (1 + under * 30) + 6000 * Math.max(0, -rate);
@@ -711,8 +771,9 @@ export class VehicleSim {
         scale(add(axle.dPr, cross(axle.dRr, lever)), axle.vroll)));
       const C = add(this.pos, mul(R, r));
       wheel.centre = C;
+      wheel.velocity = mul(R, vel);
       const a = mul(R, pose.axis);
-      this._tire(wheel, C, a, mul(R, vel), mul(R, spinRate), dt);
+      this._tire(wheel, C, a, wheel.velocity, mul(R, spinRate), dt);
       ground[i] = dot(wheel.M, a);
       poses[i] = { lever, r, axis: pose.axis };
     });
@@ -724,6 +785,8 @@ export class VehicleSim {
       // The hub bearing passes everything but spin; the brakes and diff hand back `hub`.
       const spin = dot(m, axis) + wheel.hub;
       force(r, F, sub(m, scale(axis, spin)), wheel.axle, wheel.front ? 0 : 1, lever);
+      if (wheel.water[1]) force(r, mulT(R, wheel.water), [0, 0, 0], wheel.axle, wheel.front ? 0 : 1, lever);
+      wheel.water.fill(0);
     });
 
     // Belly, bumpers and roof touching the ground.

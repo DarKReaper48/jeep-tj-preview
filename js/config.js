@@ -25,6 +25,8 @@ export const PARTS = {
 
   // Bodies inside those components.
   coil: /^(Front|Rear) coil (L|R)$/,
+  foam: /^(Front|Rear) bump stop (L|R)$/,
+  foamCup: /^(Front|Rear) bump stop cup (L|R)$/,
   knuckle: /^(Knuckle|High steer arm|Brake caliper|Caliper bracket) (L|R)$/,
   kingpin: /^Axle U-joint (L|R)$/,
   tieRod: /^Tie rod$/,
@@ -33,6 +35,10 @@ export const PARTS = {
   steeringRim: /^Steering wheel rim$/,
   liftgate: /^(Liftgate glass|Liftgate handle|Liftgate knob [LR]|Rear wiper)$/,
   driverSeat: /^Front seat$/,
+  fairlead: /^Fairlead rollers$/,
+  winchDrum: /^Winch drum$/,
+  airBox: /^Air box$/, // the engine breathes through it
+  winchHook: /^Shackle mount$/, // hangs at the fairlead while the line is on the drum
   needles: /^Gauge needles$/,
   needleHubs: /^Gauge needle hubs$/,
 
@@ -49,7 +55,20 @@ export const PARTS = {
   tailLight: /^Tail light [LR]$/,
   brakeLight: /^Third brake light$/,
   marker: /^Marker light [LR]$/,
+  mirror: /^Mirror [LR]$/,
 };
+
+// What trunks and brush push against: a box round the bodies of these components, trimmed to `min` and `max` in metres.
+// The hardtop, the spare tire and the mirrors come on top of these.
+export const OUTLINE = [
+  ['bumper', /^Front bumper/, {}],
+  ['nose', /^(Grille|Arched tube fenders)$/, {}],
+  ['hood', /^Hood$/, {}],
+  ['tub', /^(Tub|Rocker guards|Rear corner armour)$/, { max: [9, 1.24, 9] }],
+  ['windshield', /^Windshield$/, {}],
+  ['tail', /^Rear bumper$/, {}],
+  ['frame', /^Frame$/, { min: [-0.3, 0.44, -0.45], max: [2.9, 0.75, 0.45] }],
+];
 
 // Top-level assemblies that turn to glass in X-ray, so the running gear shows.
 export const SHELL = /^(05 Body|06 Armour|07 Interior)/;
@@ -59,7 +78,7 @@ export const NO_SHADOW = /^(07 Interior|08 Lines|03 Drivetrain:1\+(4\.0L|Engine 
 // Appearance tweaks on top of the colours that come from Fusion, by appearance name.
 // Unlisted appearances are shown exactly as exported.
 export const FINISH = {
-  jt_gold_gloss: { metalness: 0.25, roughness: 0.38, clearcoat: 1, clearcoatRoughness: 0.05 },
+  jt_gold_gloss: { metalness: 0.45, roughness: 0.38, clearcoat: 1, clearcoatRoughness: 0.05 },
   jt_black: { roughness: 0.55 },
   jt_satin: { roughness: 0.42, metalness: 0.2 },
   jt_steel: { roughness: 0.42, metalness: 0.75 },
@@ -70,6 +89,7 @@ export const FINISH = {
   jt_rubber: { roughness: 0.86 },
   jt_red: { roughness: 0.12, clearcoat: 1 },
   jt_glass: { opacity: 0.42, color: 0x2a3034, roughness: 0.03 },
+  jt_glass_dark: { opacity: 0.78, color: 0x15181a, roughness: 0.03 }, // tinted: hardtop sides and liftgate
   jt_clear: { opacity: 0.16, color: 0xb9c8cc, roughness: 0.02 },
 };
 
@@ -84,7 +104,7 @@ export const GAUGES = {
 // 37s with armour; the suspension points, wheel size, wheelbase, shock travel and ground
 // clearance are all read from the model instead.
 export const VEHICLE = {
-  bodyMass: 1560, // kg above the springs
+  bodyMass: 1560, // kg above the springs, with the hardtop on
   bodyInertia: [640, 2350, 2150], // roll, yaw, pitch about the centre of mass, kg m2
   massHeight: 0.93, // m above the ground
   frontWeight: 0.51, // share of the sprung weight on the front axle
@@ -92,13 +112,16 @@ export const VEHICLE = {
   rearAxleMass: 225,
   axleInertia: [150, 150, 9], // roll, yaw, pitch
   wheelInertia: 6.2, // kg m2 about the hub
-  springRate: [31500, 35000], // N/m per coil, front and rear
-  damping: [2300, 3300], // N s/m per shock, compression and rebound
-  bumpRate: 260000, // N/m at the end of the shock travel
+  springRate: [31520, 35030], // N/m per coil, front and rear: 180 and 200 lb/in once it stands on its firm turns
+  coil: { soft: 0.72, turn: -0.015, blend: 0.02 }, // the soft turns' share of that, and where they close up, see suspension.js
+  damping: [700, 2550], // N per shock at 0.52 m/s, pushed in and pulled out
+  foam: { gap: 0.045, length: 0.066, width: 0.068, stiff: 1.6e6, loss: 0.3 }, // bump stops. Where the model has them it gives the first three
+  bumpRate: 260000, // N/m where metal meets metal at the end of the travel
+  hardtop: 66, // kg, 145 lb
   tire: {
     pressure: 8, // psi, to start with
     width: 317.5, aspect: 80, rim: 432, // mm, % and mm: the 37x12.50R17 on the Jeep
-    known: 16, grip: 0.92, drag: 0.022, // friction, and rolling drag as a share of the load, at `known` psi
+    known: 16, drag: 0.022, // its own rolling drag as a share of the load, at `known` psi. For grip see surfaces.js
   },
   maxSteer: 0.53, // rad at the centre of the axle
   steeringRatio: 13,

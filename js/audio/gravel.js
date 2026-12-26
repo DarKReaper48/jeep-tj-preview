@@ -1,4 +1,5 @@
 import modal from '../../lib/audio/modal.js';
+import { MUD, PACKED, SNOW } from '../surfaces.js';
 import { ROAD, unit, vary } from './tuning.js';
 import { level } from './voices.js';
 
@@ -23,6 +24,33 @@ export function crunch(fs) {
   return tread;
 }
 
+// Mud gives way in slow, wet lumps: a deep pop with a long tail and hardly any grit.
+// Snow squeaks and creaks as it is packed: many small breaks, close together and dry.
+const SOFT = {
+  mud: { hz: 118, seconds: 0.13, breaks: 5, spread: 0.075, t60: 0.05, edge: 0.12 },
+  snow: { hz: 690, seconds: 0.09, breaks: 26, spread: 0.07, t60: 0.007, edge: 0.6 },
+};
+export function squash(fs, kind) {
+  const { hz, seconds, breaks, spread, t60, edge } = SOFT[kind], exciter = new Float32Array(Math.round(fs * spread));
+  for (let i = 0; i < breaks; i++) exciter[Math.floor(Math.random() * exciter.length)] += (2 * Math.random() - 1) * (0.4 + 0.6 * Math.random());
+  const wave = modal(hz * vary(0.3), { fs, exciter, duration: seconds, nmodes: 5, model: 'membrane', t60 });
+  let last = 0, peak = 0.001;
+  for (let i = 0; i < wave.length; i++) {
+    // Soft ground swallows the high end.
+    last += edge * (wave[i] - last);
+    wave[i] = last * Math.min(1, i / (fs * 0.004));
+    peak = Math.max(peak, Math.abs(wave[i]));
+  }
+  for (let i = 0; i < wave.length; i++) wave[i] /= peak;
+  return wave;
+}
+
+/** The share of a wheel's load that is on each kind of soft ground. */
+export function softLoad(wheel) {
+  if (!wheel.load || !wheel.on) return { mud: 0, snow: 0 };
+  return { mud: wheel.on[MUD] / wheel.load, snow: (wheel.on[SNOW] + 0.7 * wheel.on[PACKED]) / wheel.load };
+}
+
 // The terrain has no material IDs. Fade the loose layer on raised obstacles
 // using contact height above the underlying dirt, allowing for tire deflection.
 // A trail can say how loose its own ground is, from 0 for bare rock to 1 for dirt.
@@ -32,9 +60,9 @@ export function looseLoad(world, wheel) {
   return wheel.load * (world.loose?.(x, z) ?? 1) * unit(1 - (y - world.ground(x, z) - 0.02) / 0.09);
 }
 
-export function gravelBank(ctx) {
+export function gravelBank(ctx, make = crunch) {
   return Array.from({ length: 12 }, () => {
-    const wave = crunch(ctx.sampleRate);
+    const wave = make(ctx.sampleRate);
     const buffer = ctx.createBuffer(1, wave.length, ctx.sampleRate);
     buffer.copyToChannel(wave, 0);
     return buffer;
@@ -57,7 +85,7 @@ export function contacts(play, spacing = () => ROAD.spacing * vary(0.78)) {
   };
 }
 
-export function gravel(output, bank) {
+export function gravel(output, bank, spacing) {
   const ctx = output.context;
   return contacts((time, amplitude) => {
     const buffer = bank[Math.floor(Math.random() * bank.length)];
@@ -67,5 +95,5 @@ export function gravel(output, bank) {
     source.connect(gain).connect(output);
     source.onended = () => gain.disconnect();
     source.start(time);
-  });
+  }, spacing);
 }

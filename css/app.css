@@ -7,6 +7,7 @@
   --gold: #f2a71b;
   --on-gold: #1d1503;
   --warn: #c33a17;
+  --good: #1f9d5a;
   --focus: #1763c6;
   --shade: 0 1px 2px rgb(20 45 60 / .22), 0 4px 14px rgb(20 45 60 / .1);
   --sky-top: #a9d4ee;
@@ -23,6 +24,7 @@
   --hover: #2c3d35;
   --gold: #f5b43a;
   --warn: #ff9a78;
+  --good: #3ccf82;
   --focus: #9cc7ff;
   --shade: 0 1px 2px rgb(0 0 0 / .4), 0 4px 14px rgb(0 0 0 / .25);
   color-scheme: dark;
@@ -66,16 +68,16 @@ b { font-weight: 650; }
 [data-mode="drive"] :is(.shooting, #inspect), [data-mode="photo"] #inspect, :is([data-mode="photo"], [data-mode="inspect"]) :is(.driving, #steer, #pedals, #hint) { display: none !important; }
 
 /* Buttons */
-:where(#topbar, .dash, #inspect, .sheet, #loading) button, .file span {
+:where(#topbar, .dash, #winching, #choosing, #inspect, .sheet, #loading) button, .file span {
   min-height: 44px; padding: 0 15px; border: 0; border-radius: 11px; background: var(--hover);
   white-space: nowrap; cursor: pointer; transition: background .15s, color .15s;
 }
 @media (hover: hover) { /* a tap would leave it on */
-  :where(#topbar, .dash, #inspect, .sheet) button:where(:hover) { background: var(--line); }
+  :where(#topbar, .dash, #winching, #choosing, #inspect, .sheet) button:where(:hover) { background: var(--line); }
 }
 :where(#topbar, .dash) .icon { flex: none; display: grid; place-items: center; width: 44px; padding: 0; }
 :where(#topbar) .main { background: var(--ink); color: var(--panel); }
-.dash button[aria-pressed="true"], #ignition.running, #lift[aria-pressed="true"], #auto.on, #stopAuto { background: var(--gold); color: var(--on-gold); }
+.dash button[aria-pressed="true"], #winching [aria-pressed="true"], #ignition.running, #lift[aria-pressed="true"], #setup [aria-pressed="true"][data-toggle], #auto.on, #stopAuto { background: var(--gold); color: var(--on-gold); }
 
 /* Along the top */
 #topbar { grid-area: top; display: flex; justify-content: space-between; align-items: flex-start; gap: var(--gap); pointer-events: none; }
@@ -103,6 +105,7 @@ b { font-weight: 650; }
 #setup { right: calc(var(--edge) + env(safe-area-inset-right)); width: 300px; }
 .menu h2 { display: flex; justify-content: space-between; font-size: 15px; font-weight: 650; padding-bottom: 7px; }
 .menu p { color: var(--soft); font-size: 14px; padding: 7px 0 16px; text-wrap: pretty; }
+.menu #pictureNow { padding-bottom: 0; font-variant-numeric: tabular-nums; }
 .menu div > button:not(.icon) { width: 100%; }
 .either { display: flex; padding: 4px; border-radius: 13px; background: var(--hover); }
 .menu .either button { flex: 1; width: auto; min-height: 40px; padding: 0 8px; border-radius: 9px; background: none; }
@@ -122,7 +125,12 @@ b { font-weight: 650; }
 #waypoints span { white-space: normal; }
 #waypoints small { display: block; color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; }
 #waypoints .picked b { background: var(--gold); color: var(--on-gold); }
-#psiNow { font-variant-numeric: tabular-nums; }
+#psiNow, .tuned output { font-variant-numeric: tabular-nums; }
+.menu .tuned p { display: flex; justify-content: space-between; padding: 6px 0 2px; color: inherit; }
+.tuned output { color: var(--soft); }
+.menu .tuned h2 { align-items: center; padding-bottom: 0; }
+.menu .tuned h2 button:disabled { opacity: .5; cursor: default; }
+.menu .tuned h2 button { width: auto; min-height: 34px; padding: 0 12px; font-size: 14px; }
 .sound { display: flex; align-items: center; gap: 10px; padding-bottom: 6px; }
 #mute[aria-pressed="true"] .waves, #mute[aria-pressed="false"] .muted { display: none; }
 .keyboard dl { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 10px; font-size: 14px; }
@@ -161,6 +169,66 @@ b { font-weight: 650; }
 .axle i::before, .axle i::after { content: ""; position: absolute; top: -9px; width: 10px; height: 22px; border-radius: 3px; background: var(--ink); }
 .axle i::before { left: -1px; }
 .axle i::after { right: -1px; }
+
+/* Forces: the four tires as seen from above, and where the weight points between them. */
+#forces {
+  position: relative; grid-area: middle; justify-self: start; align-self: end; width: 316px; padding: 12px 14px;
+  border-radius: 18px; background: var(--panel); box-shadow: var(--shade); font-variant-numeric: tabular-nums;
+}
+.corners { display: grid; grid-template-columns: 1fr 88px 1fr; gap: 10px 8px; padding-bottom: 8px; }
+.corners svg { grid-area: 1 / 2 / 3 / 3; width: 100%; align-self: center; }
+.corners path { fill: none; stroke: var(--soft); stroke-width: 2.5; opacity: .55; }
+.corners rect { fill: var(--good); }
+.corners [data-tone="busy"] rect { fill: var(--gold); }
+.corners [data-tone="gone"] rect { fill: var(--warn); }
+.corners [data-tone="none"] rect { fill: var(--line); }
+.corners circle { fill: var(--ink); stroke: var(--panel); stroke-width: 2.5; }
+.corner h3 { font-size: 13px; font-weight: 500; color: var(--soft); line-height: 1.2; }
+.corner p { line-height: 1.25; white-space: nowrap; }
+.corner b { font-size: 19px; }
+.corner i { display: block; height: 6px; margin: 3px 0; border-radius: 3px; background: linear-gradient(var(--good) 0 0) 0 / var(--used, 0%) 100% no-repeat var(--line); }
+.corner i[data-tone="busy"] { background-image: linear-gradient(var(--gold) 0 0); }
+.corner i[data-tone="gone"] { background-image: linear-gradient(var(--warn) 0 0); }
+.corner span { font-size: 14px; }
+.corner small { display: block; min-height: 2.4em; font-size: 13px; line-height: 1.2; color: var(--soft); }
+#forces > p span { color: var(--soft); }
+#forces .tipping b { font-size: 19px; }
+#forces [data-tone="gone"][data-f] { color: var(--warn); }
+#closeForces {
+  position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 13px;
+  background: none; color: var(--soft); cursor: pointer;
+}
+@media (hover: hover) { #closeForces:hover { background: var(--hover); color: var(--ink); } }
+
+/* The winch, once it is hooked up: what to, how far, how hard it pulls, and its remote control. */
+#winching, #choosing {
+  grid-area: middle; justify-self: center; align-self: end; display: grid; grid-template-columns: auto minmax(120px, 1fr); align-items: center; gap: 4px 16px;
+  width: 372px; max-width: 100%; padding: 8px; border-radius: 18px; background: var(--panel); box-shadow: var(--shade); font-variant-numeric: tabular-nums;
+}
+#winching p, #choosing p { padding: 0 6px; white-space: nowrap; }
+#winching span, #howMany { color: var(--soft); }
+#winchLoad { display: flex; align-items: center; gap: 10px; }
+#winchLoad i { flex: 1; height: 6px; border-radius: 3px; background: linear-gradient(var(--good) 0 0) 0 / var(--used, 0%) 100% no-repeat var(--line); }
+#winchLoad[data-tone="busy"] i { background-image: linear-gradient(var(--gold) 0 0); }
+#winchLoad[data-tone="gone"] i { background-image: linear-gradient(var(--warn) 0 0); }
+#winchPull { min-width: 62px; text-align: right; }
+#winching div, #choosing div { grid-column: 1 / -1; display: flex; gap: 6px; }
+#winching button, #choosing button { flex: 1; min-height: 48px; padding: 0 8px; }
+#choosing #takeBest { background: var(--gold); color: var(--on-gold); }
+#choosing { grid-template-columns: auto 1fr; }
+#weakOnes { display: flex; align-items: center; justify-content: flex-end; gap: 7px; font-size: 14px; }
+
+/* The points themselves, on the picture */
+#points { position: absolute; z-index: -1; inset: 0; overflow: clip; pointer-events: none !important; }
+#points button { position: absolute; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--ink); font-size: 14px; cursor: pointer; pointer-events: auto; }
+#points i, #weakOnes i { width: 18px; height: 18px; border: 3px solid var(--panel); border-radius: 50%; background: var(--good); box-shadow: 0 0 0 1.5px var(--ink); transition: scale .15s; }
+#points .weak i, #weakOnes i { flex: none; width: 13px; height: 13px; background: var(--warn); }
+#points .best i { width: 24px; height: 24px; background: var(--gold); }
+#points span { pointer-events: none; position: absolute; left: 38px; height: 26px; padding: 0 8px; border-radius: 8px; line-height: 26px; white-space: nowrap; background: var(--panel); box-shadow: var(--shade); font-variant-numeric: tabular-nums; }
+#points .flip span { left: auto; right: 38px; }
+#points .plain:not(:hover, :focus-visible) span { opacity: 0; }
+#points :is(:hover, :focus-visible) { z-index: 1; }
+#points :is(:hover, :focus-visible) i { scale: 1.25; }
 
 /* Photo mode */
 #studio { flex-wrap: wrap; justify-content: center; width: min(100%, 980px); }
@@ -210,6 +278,11 @@ input[type="range"]::-moz-range-thumb { width: 19px; height: 19px; border-radius
 #pedals { gap: 8px; }
 #pedals button { width: 74px; height: 88px; border: 0; border-radius: 16px; background: var(--panel); box-shadow: var(--shade); touch-action: none; }
 #pedals .held { background: var(--gold); color: var(--on-gold); transform: translateY(2px); }
+
+/* The Cinematic view with auto drive on: nothing but the picture and its messages, until someone stirs. */
+#app > :not(#view, #toast, #loading) { transition: opacity .2s; }
+#app.bare > :not(#view, #toast, #loading, dialog) { opacity: 0; visibility: hidden; transition: opacity .7s, visibility 0s .7s; }
+#app.bare #view { cursor: none; }
 
 /* Messages */
 #hint {
@@ -284,16 +357,40 @@ kbd { display: inline-block; min-width: 21px; padding: 0 5px; margin-right: 2px;
   #inspect { width: 100%; max-width: 560px; justify-self: center; align-self: end; max-height: 42cqh; }
   #ask { padding-bottom: 0; }
   #hint { align-self: end; }
+  #forces { align-self: start; width: 100%; max-width: 560px; justify-self: center; }
+}
+/* Small screens: only what fits beside the Jeep. */
+@container (max-width: 899px) or (max-height: 519px) {
+  #forces { padding: 8px 12px 6px; }
+  .corners { grid-template-columns: 1fr 46px 1fr; gap: 6px 12px; padding-bottom: 2px; }
+  .corner { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: 8px; }
+  .corner h3, .corner i + p, #forces .tipping + p { display: none; }
+  .corner small { grid-area: 1 / 2; min-height: 0; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .corner i { grid-column: 1 / -1; }
+  .corner b { font-size: 17px; }
+  #forces .tipping b { font-size: 17px; }
+  #closeForces { right: 0; bottom: -6px; }
 }
 @container (max-width: 479px) {
   #topbar button { padding-inline: 13px; }
   #photo span { display: none; }
   .menu { width: auto !important; left: var(--edge) !important; right: var(--edge) !important; }
 }
-@container (max-width: 399px) {
+@container (max-width: 499px) {
   #camera span { display: none; }
 }
+@container (max-width: 389px) { /* "Cinematic" is the longest name, and the gear has to stay on the screen */
+  #topbar, #topbar > div { gap: 6px; }
+  #topbar button { padding-inline: 11px; }
+  #stopAuto { margin-right: -60px; } /* on a line of its own, wider than Navigate above it */
+}
+@container (max-width: 349px) {
+  #navigate svg { display: none; }
+  #topbar button { padding-inline: 9px; }
+}
 @container (max-width: 379px) {
+  #switches button::before { display: none; }
+  #switches button { padding: 0 2px; }
   #gauges span { font-size: 12px; }
   #gauges .shape.side i { height: 28px; }
   #gauges .axle { width: 42px; }
@@ -319,6 +416,14 @@ kbd { display: inline-block; min-width: 21px; padding: 0 5px; margin-right: 2px;
   #clock { flex: 1 1 280px; }
   #inspect { grid-area: middle; width: 280px; justify-self: end; align-self: start; max-height: 100%; }
   #hint { display: none; }
+  #winching, #choosing { grid-template-columns: 170px auto; width: auto; gap: 0 8px; padding: 6px; border-radius: 16px; }
+  #choosing { grid-template-columns: auto auto; }
+  #winching p, #choosing p { padding: 0 4px; font-size: 14px; }
+  #weakOnes { justify-content: flex-start; }
+  #winching div, #choosing div { grid-area: 1 / 2 / 3 / 3; }
+  #winching button, #choosing button { min-width: 70px; min-height: 44px; }
+  #choosing button { padding: 0 14px; }
+  #forces { justify-self: start; align-self: start; width: 330px; }
   #nav { width: 640px; grid-template-columns: 1fr 1fr; }
   #setup { width: 520px; grid-template-columns: 1fr 1fr; }
 }

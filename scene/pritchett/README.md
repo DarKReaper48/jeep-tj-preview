@@ -19,7 +19,7 @@ The trail up Pritchett Canyon near Moab, Utah, to scale: 6.97 km along the drivi
 Close to the driving line the ground is on a 0.5 m grid made from the laser points themselves.
 
 **By eye:** rock beds up to about a hand thick between the measured points, roughness, loose rocks, small scrub, the kind and colour
-of each tree, the stains on the walls and the colours of the skyline. The real rocks on the climbs move from year to year.
+of each tree, where the loose sand lies, the stains on the walls and the colours of the skyline. The real rocks on the climbs move from year to year.
 
 ## The big obstacles
 
@@ -53,7 +53,7 @@ Pictures of heights are 16-bit PNG. `js/canyon.js` reads them all and is what th
 | `mid.png` | Heights every 2 m within 330 m, in centimetres, as tiles of 128 m |
 | `wide.png` | Heights every 8 m over 6.1 km, in steps of 4 cm |
 | `far.png` | The land beyond, out to 37 km |
-| `map.json` | Where the tiles go, the driving line, how far along it each obstacle is, in metres, and the rocks put down by hand (`stones`: shape, x, z, size, turn, tilt both ways, height, share of it in the ground) |
+| `map.json` | Where the tiles go, the driving line, how far along it each obstacle is, in metres, and the rocks put down by hand (`stones`: shape, x, z, size, turn, tilt both ways, height, share of it in the ground). `sand` has a digit for every 4 m of the line, from 0 to 9: how brightly the level ground there sent the laser back. From 5 on it is loose sand |
 | `plants.json` | Trees and shrubs: place and height, each as the difference from the one before |
 | `colour.webp`, `light.webp` | Colour of the land, and how much open sky and green there is |
 | `shade.webp` | How brightly the ground near the trail sent the laser back. It shows the wheel tracks, and is only for looks |
