@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { M8000 } from './winch.js';
 
-const RINGS = 72, SIDES = 6, EDGE = 40; // corners along the line, round it, and along the strap
+const RINGS = 112, SIDES = 6, EDGE = 40; // corners along the line, round it, and along the strap
 const BAND = 0.07; // m, how wide the strap is
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -71,15 +71,17 @@ export class WinchView {
     const top = (x, z) => (terrain.top ? terrain.top(x, z) : terrain.heightAt(x, z));
     const V = path.map((p) => new THREE.Vector3(...p)), spans = V.slice(1).map((p, i) => p.distanceTo(V[i])), all = spans.reduce((a, b) => a + b, 0);
     const longest = Math.max(...spans), slack = Math.max(0, out - length), sag = Math.sqrt((3 * longest * slack) / 8) + (M8000.weight * 9.81 * longest ** 2) / (8 * Math.max(200, smooth));
-    const points = [];
-    for (let k = 0, i = 0, before = 0; k < RINGS - 1; k++) {
-      const s = (k / (RINGS - 2)) * all;
-      while (i < spans.length - 1 && s > before + spans[i]) before += spans[i++];
-      const t = Math.min(1, (s - before) / spans[i]), p = V[i].clone().lerp(V[i + 1], t);
-      const low = p.y - 4 * sag * (spans[i] / longest) ** 2 * t * (1 - t);
-      if (low < p.y) p.y = Math.min(p.y, Math.max(low, top(p.x, p.z) + 0.012));
-      points.push(p);
-    }
+    // Every corner gets a point, or the line would cut through what it bends round. The long pieces share the rest.
+    const spare = RINGS - 1 - V.length, each = spans.map((l) => Math.floor((spare * l) / all)), points = [];
+    each[spans.indexOf(longest)] += spare - each.reduce((a, b) => a + b, 0);
+    each.forEach((n, i) => {
+      for (let k = 0; k <= n; k++) {
+        const t = k / (n + 1), p = V[i].clone().lerp(V[i + 1], t), low = p.y - 4 * sag * (spans[i] / longest) ** 2 * t * (1 - t);
+        if (low < p.y) p.y = Math.min(p.y, Math.max(low, top(p.x, p.z) + 0.012));
+        points.push(p);
+      }
+    });
+    points.push(V.at(-1).clone());
     const { drum, fairlead } = jeep.spec;
     points.unshift(new THREE.Vector3(...(drum ?? fairlead)).applyMatrix4(jeep.object.matrix));
     return points;

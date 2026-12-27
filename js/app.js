@@ -1221,7 +1221,7 @@ class App {
     if (!winch) return;
     if (winch.anchor) {
       const { why } = winch;
-      if (why && why !== this.winchWhy) this.say({ close: 'All the way in. Unhook to drive on.', side: 'The line points backward now. Unhook it and hook up again.', end: 'That is all the line there is.' }[why], 5);
+      if (why && why !== this.winchWhy) this.say({ close: 'All the way in. Unhook to drive on.', round: 'What the line bends round is right in front of the bumper. Let some out, or hook up somewhere else.', side: 'The line points backward now. Unhook it and hook up again.', end: 'That is all the line there is.' }[why], 5);
       this.winchWhy = why;
       if (winch.stalled && !this.strained) this.say('The winch can\'t pull any harder. Help it with some gas, or hook up to something else.', 6);
       this.strained = winch.stalled;
